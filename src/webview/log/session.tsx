@@ -33,7 +33,7 @@ export interface MountLogOptions {
 }
 /** Composition root shared by standalone editor logs and isolated repository panes. */
 export function mountLog(options: MountLogOptions) {
-  const { document, window, api } = options;
+  const { document, window } = options;
   const scope = options.scope || {};
   const lifetime = new Lifetime();
   const $: LogEnvironment['$'] = (id) => document.getElementById(id) as any;
@@ -42,9 +42,27 @@ export function mountLog(options: MountLogOptions) {
   const frameConfig = JSON.parse($('frame-config')?.textContent || '{}');
   const comparison =
     scope.vsCodeEnhancedGitComparison || (frameConfig.start ? frameConfig : undefined);
+  const saved = JSON.parse($('saved-preferences')?.textContent || '{}');
+  let cache = { ...options.api.getState(), ...saved };
+  for (const key of ['ref', 'filterState', 'search', 'branchSearch', 'searchTreeOpen'])
+    delete cache[key];
+  if (cache.graphSettings) cache.graphSettings = { sort: cache.graphSettings.sort };
+  const api: WebviewApi = {
+    postMessage: (message) => options.api.postMessage(message),
+    getState: () => cache,
+    setState<T>(value: T) {
+      const next = value as Record<string, unknown>;
+      const changes = Object.fromEntries(
+        Object.entries(next).filter(([key, item]) => key !== 'layout' && cache[key] !== item),
+      );
+      cache = next;
+      if (!comparison && Object.keys(changes).length) send('logPreferences', { changes });
+      return options.api.setState(value);
+    },
+  };
   const store = createLogStore(
-    api.getState(),
-    api.getState()?.layout ?? savedLayout,
+    cache,
+    savedLayout.left !== undefined && !comparison ? savedLayout : (cache.layout ?? savedLayout),
     Boolean(comparison),
   );
   const send: LogEnvironment['send'] = (type, payload = {}) => {
@@ -149,6 +167,17 @@ export function mountLog(options: MountLogOptions) {
   };
   lifetime.listen(window, 'vsCodeEnhancedGitDispose', dispose);
   lifetime.listen(window, 'pagehide', dispose);
-  actions.history.requestHistory('init', {});
+  if (!comparison) {
+    lifetime.add(
+      store.subscribe((next, previous) => {
+        if (next.treeOpen !== previous.treeOpen)
+          api.setState({ ...api.getState(), treeOpen: [...next.treeOpen] });
+      }),
+    );
+  }
+  actions.history.requestHistory('init', {
+    ref: store.getState().ref,
+    filters: actions.history.filters(),
+  });
   return { store, actions, receive, dispose, context: ctx };
 }

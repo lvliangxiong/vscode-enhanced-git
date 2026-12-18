@@ -1,4 +1,5 @@
 import type { Branch } from '../../shared/model';
+import { branchTreeKey } from '../state/log';
 import type { LogContext } from './context';
 
 export interface BranchToolsController {
@@ -26,7 +27,8 @@ export function createBranchToolsController(ctx: LogContext): BranchToolsControl
               branch.group === group && (!query || branch.name.toLowerCase().includes(query)),
           ),
     );
-    return groups.some((group) => query || (snapshot.treeOpen.get(group) ?? group !== 'Tags'));
+    const openGroups = snapshot[branchTreeKey(query)];
+    return groups.some((group) => openGroups.get(group) ?? (Boolean(query) || group !== 'Tags'));
   }
   function branchToolState() {
     const targets = branchToolTargets();
@@ -61,10 +63,11 @@ export function createBranchToolsController(ctx: LogContext): BranchToolsControl
     if (action === 'favorite') return toggleBranchFavorites(targets.map((branch) => branch.ref));
     if (action === 'expansion') {
       const open = !branchTreeExpanded();
-      const treeOpen = new Map(state().treeOpen);
+      const field = branchTreeKey(state().branchSearch);
+      const treeOpen = new Map(state()[field]);
       for (const group of ctx.env.$('branches').querySelectorAll<HTMLDetailsElement>('details'))
         treeOpen.set(group.dataset.key!, open);
-      ctx.store.setState({ treeOpen });
+      ctx.store.setState({ [field]: treeOpen });
       return;
     }
     if (action === 'compare') {

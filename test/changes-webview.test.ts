@@ -358,3 +358,30 @@ test('selected commit changes retain exact selection labels, file actions, icons
   assert.match(f.list.textContent!, /Open Git Log/);
   assert.equal(f.saved().chosen, undefined);
 });
+
+test('sidebar restores each comparison without an inline switcher and discards closed groups', async (t) => {
+  const f = fixture(t);
+  const first = { ...comparison, files: comparison.files.slice(0, 3) };
+  f.send(first);
+  await f.settle();
+  f.list.querySelectorAll<HTMLElement>('.file')[1].click();
+  await f.settle();
+  f.list.querySelector('details')!.open = false;
+  await f.settle();
+  f.list.scrollTop = 72;
+  const groups = ['second', 'first'].map((id) => ({ id, label: id, repository: '/' + id }));
+  f.send({ ...first, id: 'second', groups });
+  await f.settle();
+  assert.equal(f.list.scrollTop, 0);
+  assert.equal(f.list.querySelector('details')!.open, true);
+  assert.equal(f.saved().chosen, undefined);
+  assert.equal(f.drawer.querySelector('.comparison-switcher'), null);
+  f.send({ ...first, groups });
+  await f.settle();
+  assert.equal(f.list.querySelector('details')!.open, false);
+  assert.equal(f.saved().chosen, 1);
+  assert.equal(f.list.scrollTop, 72);
+  f.send({ ...first, id: 'second', groups: groups.slice(0, 1) });
+  await f.settle();
+  assert.deepEqual(f.saved().inactive, {});
+});

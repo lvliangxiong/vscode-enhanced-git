@@ -125,15 +125,13 @@ function BranchGroup({
   model: BranchTreeProps;
   children: ReactNode;
 }) {
-  // Search expands matching groups temporarily without changing their saved state.
-  const searching = Boolean(model.query);
-  const open = searching || (model.openGroups.get(groupKey) ?? initial);
+  // Matching groups start expanded until the user folds them for this search.
+  const open = model.openGroups.get(groupKey) ?? (Boolean(model.query) || initial);
   const element = useRef<HTMLDetailsElement>(null);
-  // Native summary clicks can change `open` without a React render. Reapply the
-  // snapshot on the next update even if its boolean matches the previous props.
+  // A native toggle may have changed the DOM even when both views expect the same value.
   useLayoutEffect(() => {
     if (element.current && element.current.open !== open) element.current.open = open;
-  });
+  }, [open, model.query]);
   return (
     <details
       ref={element}
@@ -141,10 +139,16 @@ function BranchGroup({
       data-key={groupKey}
       open={open}
       onToggle={(event) => {
-        if (!searching) model.onToggle(groupKey, event.currentTarget.open);
+        if (event.currentTarget.open !== open) model.onToggle(groupKey, event.currentTarget.open);
       }}
     >
-      <summary>
+      <summary
+        onClick={(event) => {
+          // Record the fold before a refresh can unmount this group and lose its queued toggle.
+          event.preventDefault();
+          model.onToggle(groupKey, !open);
+        }}
+      >
         <span className="folder-chevron rebased-icon rebased-right" aria-hidden="true" />
         {folder && <BranchIcon kind="folder" />}
         <span>{name}</span>

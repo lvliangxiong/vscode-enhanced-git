@@ -1,12 +1,44 @@
 import type * as VSCode from 'vscode';
 import fs from 'node:fs/promises';
+import path from 'node:path';
+import { relativePath } from '../git/refs';
 import { createHash, randomUUID } from 'node:crypto';
 import type { FileHistoryDiff } from '../../shared/file-history';
 
-/** Map only host-created history snapshots to their current working-tree file.
- * Pinned native tabs retain their mapping even after the sidebar changes files. */
+// Resolve the file from the host-created snapshot, never the current log selection
+// or a repository path supplied in a virtual document's query string.
+const diffFiles = new WeakMap<VSCode.ExtensionContext, Map<string, VSCode.Uri>>();
+
+export function bindDiffFile(
+  vscode: typeof VSCode,
+  context: VSCode.ExtensionContext,
+  snapshot: VSCode.Uri,
+  root: string,
+  file: string,
+) {
+  diffFiles
+    .get(context)
+    ?.set(snapshot.toString(), vscode.Uri.file(path.join(root, relativePath(root, file))));
+}
+
 export function registerHistoryDiffFiles(vscode: typeof VSCode, context: VSCode.ExtensionContext) {
   const files = new Map<string, VSCode.Uri>();
+  diffFiles.set(context, files);
+  if (vscode.workspace?.onDidCloseTextDocument)
+    context.subscriptions.push(
+      vscode.workspace.onDidCloseTextDocument(({ uri }) => {
+        if (uri.scheme !== 'vscode-enhanced-git') return;
+        // A language change can also close a document while its diff remains visible.
+        const key = uri.toString();
+        const pinned = vscode.window.tabGroups.all.some((group) =>
+          group.tabs.some((tab) => {
+            const input = tab.input as VSCode.TabInputTextDiff;
+            return input?.original?.toString() === key || input?.modified?.toString() === key;
+          }),
+        );
+        if (!pinned) files.delete(key);
+      }),
+    );
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'vscode-enhanced-git.fileHistory.openFile',
@@ -17,7 +49,8 @@ export function registerHistoryDiffFiles(vscode: typeof VSCode, context: VSCode.
         const file = uri && files.get(uri.toString());
         if (!file) return;
         try {
-          await fs.stat(file.fsPath);
+          if (!(await fs.stat(file.fsPath)).isFile())
+            throw Error('The selected path is not a file.');
           await vscode.commands.executeCommand('vscode.open', file, {
             viewColumn: vscode.ViewColumn.Active,
             preview: false,

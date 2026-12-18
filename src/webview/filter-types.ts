@@ -37,7 +37,6 @@ export interface FilterHost {
   apply(...args: FilterApplyArgs): void;
   favorite(ref: string): void;
   removeRecent(kind: RecentKind, values: string[]): void;
-  clearRecent(kind: RecentKind): void;
   pathChildren(path: string): Promise<FilterPath[]>;
   themeFileIcon: { set(node: HTMLElement, path: string): void };
   subscribe?(listener: () => void): () => void;

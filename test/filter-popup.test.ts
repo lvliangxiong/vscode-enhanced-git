@@ -77,9 +77,6 @@ function setup(overrides: Record<string, unknown> = {}) {
       if (!model.favorites.delete(ref)) model.favorites.add(ref);
       filters.refresh();
     },
-    clearRecent(kind) {
-      model.recents[kind] = [];
-    },
     removeRecent(kind, values) {
       removed.push({ kind, values });
       model.recents[kind] = forget(model.recents[kind], values);
@@ -248,7 +245,7 @@ test('User and Paths Recent entries can be cleared without applying a filter', (
   }
 });
 
-test('Clear Recent only clears the current kind and keeps the main menu and active filters', () => {
+test('Recent menus keep individual entries without a bulk clear button', () => {
   const findClear = (node) =>
     node.className === 'filter-recent-clear' ? node : children(node).map(findClear).find(Boolean);
   for (const kind of ['branch', 'user', 'paths'] as const) {
@@ -259,26 +256,8 @@ test('Clear Recent only clears the current kind and keeps the main menu and acti
     h.model.paths = ['src'];
     h.filters.open(kind, h.anchor);
     if (kind === 'branch') h.click(h.rows().find((row) => row.recentMenu));
-    const clear = findClear(h.popup);
-    assert.ok(clear);
-    assert.match(clear.getAttribute('aria-label'), new RegExp(kind));
-    let bubbled = 0;
-    h.listenBubbling('click', () => bubbled++);
-    const click = h.click(clear);
-    assert.equal(click.defaultPrevented, true);
-    assert.equal(bubbled, 0, 'actions do not bubble to the React parent or activate the row');
-    assert.equal(h.model.recents[kind].length, 0);
-    for (const other of ['branch', 'user', 'paths'].filter((value) => value !== kind))
-      assert.ok(h.model.recents[other].length);
-    assert.deepEqual(h.model.refs, ['main']);
-    assert.deepEqual(h.model.authors, ['alice']);
-    assert.deepEqual(h.model.paths, ['src']);
-    assert.equal(h.applied.length, 0);
-    assert.equal(h.popup.hidden, false);
     assert.equal(findClear(h.popup), undefined);
-    h.filters.refresh();
-    assert.equal(findClear(h.popup), undefined);
-    assert.equal(h.popup.hidden, false);
+    assert.ok(h.popup.querySelector('.filter-recent-remove'));
     h.filters.close();
     h.filters.open(kind, h.anchor);
     assert.equal(findClear(h.popup), undefined);
@@ -295,7 +274,7 @@ test('Recent only opens on arrow hover and cancels delayed opening when leaving'
   const submenu = () => children(h.popup).find((item) => item.id === 'filter-submenu');
   h.enter(row);
   h.flushTimers();
-  assert.equal(submenu(), undefined, 'label and clear icon hover cannot open Recent');
+  assert.equal(submenu(), undefined, 'label hover cannot open Recent');
   h.enter(trigger);
   h.leave(trigger, label);
   h.flushTimers();
@@ -332,9 +311,7 @@ test('Recent only opens on arrow hover and cancels delayed opening when leaving'
   h.enter(row, opened);
   h.flushTimers();
   assert.equal(submenu(), opened, 'returning through the parent row keeps it open');
-  const clear = children(row).find((item) => item.className === 'filter-recent-clear');
-  h.enter(clear);
-  assert.equal(submenu(), undefined, 'hovering the clear button itself dismisses the submenu');
+  h.leave(row);
   h.flushTimers();
   assert.equal(submenu(), undefined);
   h.key(row, 'ArrowRight');

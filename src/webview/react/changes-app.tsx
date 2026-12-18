@@ -72,6 +72,7 @@ function ChangesApp({
     const current = controller.store.getState();
     env.api.setState({
       tree: current.tree,
+      inactive: Object.fromEntries(controller.inactive),
       opened: [...current.opened],
       id: current.data?.id,
       chosen: current.chosen,
@@ -204,11 +205,12 @@ function ChangesApp({
             directoryView={state.tree}
             hasSelection
             emptyMessage={
-              files.length
+              state.data.restoreMessage ??
+              (files.length
                 ? undefined
                 : selection
                   ? 'No changes in selected commits.'
-                  : 'No differences.'
+                  : 'No differences.')
             }
             selectedFile={state.chosen}
             folderOpen={state.opened}
@@ -240,7 +242,11 @@ export function mountChanges(env: ChangesEnvironment) {
     if (disposed) return;
     flushSync(() => {
       if (data.type === 'branchChanges' || data.type === 'selectionChanges')
-        controller.receive(data, (env.api.getState() as SavedComparisonState) || {});
+        controller.receive(
+          data,
+          (env.api.getState() as SavedComparisonState) || {},
+          env.document.querySelector('.branch-changes-files')?.scrollTop,
+        );
       else if (data.type === 'comparisonAction') {
         if (data.action === 'tree') controller.setTree(data.tree);
         if (data.action === 'expansion') controller.expand(data.expanded);

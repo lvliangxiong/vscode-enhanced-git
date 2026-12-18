@@ -164,7 +164,7 @@ export function create(host: FilterHost) {
       return [
         select,
         { label: 'Select in Tree…', action: treeDialog },
-        ...(recent.length ? [{ heading: 'Recent', clearRecent: true }, ...recent] : []),
+        ...(recent.length ? [{ heading: 'Recent' }, ...recent] : []),
       ];
     if (kind === 'user') {
       const users = [
@@ -175,9 +175,7 @@ export function create(host: FilterHost) {
           [
             select,
             ...(m.user ? [{ label: 'me', value: ['me'] }] : []),
-            ...(recent.length
-              ? [{ heading: 'Recent', clearRecent: true }, ...recent, { separator: true }]
-              : []),
+            ...(recent.length ? [{ heading: 'Recent' }, ...recent, { separator: true }] : []),
             ...users.map((label) => ({ label, value: [label] })),
           ],
           query,
@@ -185,13 +183,13 @@ export function create(host: FilterHost) {
       return [
         select,
         ...(m.user ? [{ label: 'me', value: ['me'] }] : []),
-        ...(recent.length ? [{ heading: 'Recent', clearRecent: true }, ...recent] : []),
+        ...(recent.length ? [{ heading: 'Recent' }, ...recent] : []),
       ];
     }
     const all = branchItems(),
       favorites = all.filter(isFavorite).sort((a, b) => a.name.localeCompare(b.name));
     const result: FilterEntry[] = [select];
-    if (recent.length) result.push({ label: 'Recent', children: recent, clearRecent: true });
+    if (recent.length) result.push({ label: 'Recent', children: recent });
     if (favorites.length > 1)
       result.push({
         label: 'Favorites',
@@ -351,19 +349,12 @@ export function create(host: FilterHost) {
     }
   }
   const menuProps = (sub = false): FilterMenuProps => ({
-    kind: store.getState().kind!,
     entries: sub ? store.getState().submenuEntries || [] : store.getState().entries,
     favorites: store.getState().favorites,
     register: (index, row) => {
       (sub ? dom.subrows : dom.rows)[index] = row;
     },
     favorite: (ref) => host.favorite(ref),
-    clearRecent() {
-      const kind = store.getState().kind;
-      if (!kind || kind === 'date') return;
-      host.clearRecent(kind);
-      refresh();
-    },
     removeRecent(entry) {
       const kind = store.getState().kind;
       if (!kind || kind === 'date' || !entry.value) return;
@@ -410,7 +401,6 @@ export function create(host: FilterHost) {
       submenuTimer = window.setTimeout(() => openSub(row, entry.children!), 200);
     },
     arrowLeave: () => window.clearTimeout(submenuTimer),
-    clearEnter: () => closeSub(),
     openSub: (row, entry) => openSub(row, entry.children!, true),
   });
   function didCommit() {

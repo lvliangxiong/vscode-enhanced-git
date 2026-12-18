@@ -36,10 +36,12 @@ test('comparison host embeds executable resources and isolates both logs and nat
       'other repository',
     ]);
     let pickIndex = 0;
+    let chosenFolder: string | undefined;
     const notifications: string[] = [];
     const panels = [],
       commands = new Map(),
       diffs = [],
+      openedFiles = [],
       workspaceState = new Map(),
       contexts = new Map();
     let provider,
@@ -86,14 +88,16 @@ test('comparison host embeds executable resources and isolates both logs and nat
           cspSource: 'https://*.vscode-cdn.net',
           asWebviewUri: (uri) => 'https://file.vscode-cdn.net' + uri.fsPath,
           postMessage: async (message) => messages.push(message),
-          onDidReceiveMessage: (fn) => {
+          onDidReceiveMessage: (fn, _thisArg, subscriptions) => {
             handlers.push(fn);
-            return {
+            const listener = {
               dispose: () => {
                 const index = handlers.indexOf(fn);
                 if (index >= 0) handlers.splice(index, 1);
               },
             };
+            subscriptions?.push(listener);
+            return listener;
           },
         },
         receive: async (msg) => {
@@ -136,6 +140,7 @@ test('comparison host embeds executable resources and isolates both logs and nat
         executeCommand: async (name, ...args) => {
           if (name === 'setContext') contexts.set(args[0], args[1]);
           if (name === 'vscode.diff') diffs.push([name, ...args]);
+          if (name === 'vscode.open') openedFiles.push(args[0].fsPath);
           if (name === 'vscode-enhanced-git.log.focus' && !logView) {
             logView = surface();
             logProvider.resolveWebviewView(logView);
@@ -154,6 +159,7 @@ test('comparison host embeds executable resources and isolates both logs and nat
         showQuickPick: async (choices) => choices[pickIndex],
         createOutputChannel: () => ({ appendLine() {}, dispose() {} }),
         showSaveDialog: async () => patchDestination,
+        showOpenDialog: async () => (chosenFolder ? [{ fsPath: chosenFolder }] : undefined),
         showInputBox: async () => undefined,
         showInformationMessage: async () => {},
         showWarningMessage: async (_message, _options, action) => action,
@@ -208,6 +214,63 @@ test('comparison host embeds executable resources and isolates both logs and nat
         },
       },
     });
+    const folders = vscode.workspace.workspaceFolders;
+    const emptyFolder = await fsp.mkdtemp(path.join(os.tmpdir(), 'enhanced-git-empty-'));
+    const manual = surface();
+    try {
+      vscode.workspace.workspaceFolders = [{ uri: { fsPath: emptyFolder } }];
+      logProvider.resolveWebviewView(manual);
+      const roster = () => manual.messages.filter((m) => m.type === 'repositories').at(-1);
+      await manual.receive({ type: 'repositoryHostReady' });
+      assert.equal(roster().repositories.length, 0);
+      await manual.receive({ type: 'chooseRepository' });
+      assert.equal(notifications.length, 0, 'cancelling the picker is silent');
+      chosenFolder = emptyFolder;
+      await manual.receive({ type: 'chooseRepository' });
+      assert.match(notifications.pop()!, /Git repository/);
+      assert.equal(roster().repositories.length, 0);
+
+      chosenFolder = path.join(root, 'subdirectory');
+      await fsp.mkdir(chosenFolder);
+      await manual.receive({ type: 'chooseRepository' });
+      const selected = fs.realpathSync.native(root);
+      assert.equal(roster().activeRoot, selected);
+      assert.equal(roster().repositories[0].closable, true);
+      chosenFolder = root;
+      await manual.receive({ type: 'chooseRepository' });
+      assert.equal(roster().repositories.length, 1);
+      await manual.receive({ type: 'openRepository', root: selected });
+      assert.equal(manual.handlers.length, 2);
+      await manual.receive({ type: 'init', pane: selected });
+      assert.ok(
+        manual.messages.some((m) => m.type === 'data' && m.pane === selected && m.commits.length),
+      );
+      await manual.receive({ type: 'closeRepository', root: selected });
+      assert.equal(roster().repositories.length, 0);
+      assert.equal(manual.handlers.length, 1, 'closing releases the pane message listener');
+      await manual.receive({ type: 'openRepository', root: selected });
+      assert.equal(manual.handlers.length, 1, 'closed roots cannot be requested directly');
+
+      await manual.receive({ type: 'chooseRepository' });
+      await manual.receive({ type: 'openRepository', root: selected });
+      assert.equal(manual.handlers.length, 2);
+      vscode.workspace.workspaceFolders = folders;
+      await manual.receive({ type: 'repositoryHostReady' });
+      assert.equal(roster().repositories.length, 2);
+      assert.ok(roster().repositories.every((repo) => !repo.closable));
+      const lastRoot = roster().repositories[1].root;
+      await manual.receive({ type: 'activeRepository', root: lastRoot });
+      await manual.receive({ type: 'activeRepository', root: '/not-a-workspace-repository' });
+      await manual.receive({ type: 'repositoryHostReady' });
+      assert.equal(roster().activeRoot, lastRoot);
+      await manual.receive({ type: 'closeRepository', root: selected });
+      assert.equal(manual.handlers.length, 2, 'workspace repositories cannot be closed');
+    } finally {
+      manual.dispose();
+      vscode.workspace.workspaceFolders = folders;
+      chosenFolder = undefined;
+      await fsp.rm(emptyFolder, { recursive: true, force: true });
+    }
     await commands.get('vscode-enhanced-git.open')();
     const original = logView;
     await original.receive({ type: 'repositoryHostReady' });
@@ -518,6 +581,22 @@ test('comparison host embeds executable resources and isolates both logs and nat
       assert.equal(opened[0], 'vscode.diff');
       assert.equal(provider.provideTextDocumentContent(opened[1]), '');
       assert.equal(provider.provideTextDocumentContent(opened[2]), 'main');
+      const openFile = commands.get('vscode-enhanced-git.fileHistory.openFile');
+      for (const side of opened.slice(1, 3)) {
+        const count = openedFiles.length;
+        await openFile(side);
+        assert.equal(openedFiles.length, count + 1);
+        assert.equal(
+          await fsp.realpath(openedFiles.at(-1)),
+          await fsp.realpath(path.join(root, 'file.txt')),
+        );
+      }
+      const menu = require('../package.json').contributes.menus['editor/title'].find(
+        (item) => item.command === 'vscode-enhanced-git.fileHistory.openFile',
+      );
+      assert.match(menu.when, /isInDiffEditor/);
+      assert.ok(menu.when.includes('resourceScheme == ' + opened[2].scheme + ')'));
+      assert.match(menu.group, /^navigation/);
     } finally {
       reader.readSelectionStats = originalStats;
       releaseStats();
@@ -704,6 +783,7 @@ test('comparison host embeds executable resources and isolates both logs and nat
       commitId,
       'comparison survives sidebar destruction and restoration',
     );
+    const otherCanonical = await fsp.realpath(otherRoot);
     const layout = {
       left: 0.31,
       right: 0.24,
@@ -712,6 +792,27 @@ test('comparison host embeds executable resources and isolates both logs and nat
       detailRatio: 0.6,
     };
     await original.receive({ type: 'layoutState', layout });
+    await original.receive({
+      type: 'logPreferences',
+      changes: {
+        search: '</script> & bug',
+        viewSettings: { longEdges: true, hash: true },
+        commits: ['ignore'],
+      },
+    });
+    await original.receive({
+      type: 'logPreferences',
+      changes: { columnOrder: ['hash', 'subject'] },
+    });
+    await comparison.receive({
+      type: 'logPreferences',
+      pane: 0,
+      changes: { viewSettings: { longEdges: false } },
+    });
+    assert.equal(
+      workspaceState.get('vscode-enhanced-git.preferences:' + otherCanonical),
+      undefined,
+    );
     // Comparison logs have no branches pane and must not overwrite its saved state.
     await comparison.receive({
       type: 'layoutState',
@@ -723,6 +824,15 @@ test('comparison host embeds executable resources and isolates both logs and nat
     assert.match(repositoryHtml, /id="app"/, 'React mounts the split controls inside the log root');
     await commands.get('vscode-enhanced-git.open')(true);
     assert.equal(panels.at(-1).title, `Git Log — ${path.basename(repositoryRoot)}`);
+    const prefs = JSON.parse(
+      panels
+        .at(-1)
+        .webview.html.match(/<script id="saved-preferences"[^>]*>([\s\S]*?)<\/script>/)[1],
+    );
+    assert.deepEqual(prefs, {
+      viewSettings: { longEdges: true, hash: true },
+      columnOrder: ['hash', 'subject'],
+    });
     const restored = JSON.parse(
       panels.at(-1).webview.html.match(/<script id="saved-layout"[^>]*>([\s\S]*?)<\/script>/)[1],
     );
@@ -753,7 +863,6 @@ test('comparison host embeds executable resources and isolates both logs and nat
     assert.deepEqual(Array.from(workspaceState.get(`filterRecents:${repositoryRoot}`).paths[0]), [
       path.join(await fsp.realpath(root), 'file.txt'),
     ]);
-    const otherCanonical = await fsp.realpath(otherRoot);
     await receiveHost({ type: 'openRepository', root: otherCanonical });
     await receiveHost({ type: 'init', pane: otherCanonical });
     assert.match(original.webview.html, /repository-host.js/);
@@ -863,6 +972,26 @@ test('comparison host embeds executable resources and isolates both logs and nat
     patchDestination = { fsPath: path.join(root, 'export.patch') };
     await second.receive({ type: 'commitAction', action: 'patch', hashes: [menuHashes[0]] });
     assert.match(await fsp.readFile(patchDestination.fsPath, 'utf8'), /\+main/);
+    // The host resolves the target from the picker, never from a webview-supplied branch.
+    const pickTo = {
+      type: 'commitAction',
+      action: 'cherry-pick-to',
+      hashes: [menuHashes[0]],
+      branch: 'main',
+    };
+    const previousHead = await git(root, ['rev-parse', 'HEAD']);
+    const otherBefore = await git(root, ['rev-parse', 'other']);
+    pickIndex = -1;
+    await second.receive(pickTo);
+    assert.equal(second.messages.at(-1).refresh, false);
+    assert.equal(await git(root, ['rev-parse', 'other']), otherBefore);
+    pickIndex = 0;
+    await second.receive(pickTo);
+    assert.equal(second.messages.at(-1).type, 'cherryPickFinished');
+    assert.equal(second.messages.at(-1).refresh, true);
+    assert.equal(await git(root, ['rev-parse', 'HEAD']), previousHead);
+    assert.equal((await git(root, ['symbolic-ref', '--short', 'HEAD'])).trim(), 'main');
+    assert.equal(await git(root, ['diff', 'main', 'other']), '');
     // Both webview entry points send this same action. It must use the invoking
     // repository and its current branch, not the branch of the selected commit.
     await git(root, ['switch', '-c', 'pick-target', 'main^']);

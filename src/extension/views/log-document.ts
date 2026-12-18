@@ -1,3 +1,4 @@
+import { readLogPreferences } from '../repositories/log-preferences';
 export function logDocument(vscode, context, view, options, root) {
   const nonce = options.nonce;
   const css = view.webview.asWebviewUri(
@@ -40,6 +41,7 @@ export function logDocument(vscode, context, view, options, root) {
     `</head>`,
     `<body>`,
     `<div id="app"></div>`,
+    `<script id="saved-preferences" type="application/json" nonce="${nonce}">${JSON.stringify(options.comparison ? {} : readLogPreferences(context.workspaceState, root)).replace(/</g, '\\u003c')}</script>`,
     `<script id="saved-layout" type="application/json" nonce="${nonce}">${JSON.stringify(context.workspaceState.get(`vscode-enhanced-git.layout:${root}`, {})).replace(/</g, '\\u003c')}</script>${bootstrap}`,
     `<script nonce="${nonce}" src="${js}"></script>`,
     `</body>`,

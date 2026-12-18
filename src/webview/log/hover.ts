@@ -1,3 +1,4 @@
+import { positionSubjectHover } from '../subject-hover';
 import type { LogContext } from './context';
 import { installToolbarTooltips } from './tooltips';
 
@@ -62,11 +63,12 @@ export function installCommitHover(
         if (target !== anchorTarget || !target?.isConnected) return hide();
         target.setAttribute('aria-describedby', id);
         const rect = target.getBoundingClientRect();
+        if (!refs) return positionSubjectHover(style, element, rect, window);
         style.maxWidth = `${Math.max(0, Math.min(jump ? 480 : Infinity, window.innerWidth - 16))}px`;
         style.maxHeight = `${Math.max(0, window.innerHeight - 16)}px`;
-        let left = rect.left - (refs ? 4 : 5),
-          top = refs ? rect.bottom + 3 : rect.top - 3;
-        if (refs && !target.dataset.referenceLabels) {
+        let left = rect.left - 4,
+          top = rect.bottom + 3;
+        if (!target.dataset.referenceLabels) {
           const anchor = recent
             ? (target.closest<HTMLElement>('[role="menu"]') || list).getBoundingClientRect()
             : rect;

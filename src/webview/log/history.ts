@@ -63,12 +63,7 @@ export function createHistoryController(ctx: LogContext): HistoryController {
     const current = state();
     api.setState({
       ...api.getState(),
-      graphSettings: {
-        ...current.graphSettings,
-        showSignature: current.viewSettings.signature,
-        highlightNotPicked: Boolean(current.viewSettings.notPicked),
-        hideMerges: current.hideMerges,
-      },
+      graphSettings: { sort: current.graphSettings.sort },
     });
   }
   function requestHistory(type: string, payload: Record<string, unknown>) {

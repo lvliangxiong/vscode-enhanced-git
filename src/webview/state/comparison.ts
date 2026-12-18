@@ -5,8 +5,11 @@ import { fileFolderPaths } from '../react/file-tree';
 export type ComparisonData = ChangesContent & {
   id: string;
   repository?: string;
+  restoreMessage?: string;
+  groups?: { id: string; label: string; repository: string }[];
 };
 export interface SavedComparisonState {
+  inactive?: Record<string, SavedComparisonState>;
   tree?: boolean;
   opened?: [string, boolean][];
   id?: string;
@@ -30,14 +33,31 @@ export function createComparisonStore(saved: SavedComparisonState = {}) {
     folders: [],
     revision: 0,
   }));
+  const inactive = new Map(Object.entries(saved.inactive || {}));
   return {
     store,
+    inactive,
     receive(
       message: Partial<ComparisonData> & { previousId?: string },
       previous: SavedComparisonState,
+      scroll?: number,
     ) {
       const state = store.getState();
-      const refreshing = message.previousId !== undefined && message.previousId === previous.id;
+      const refreshing = message.previousId !== undefined && message.previousId === state.data?.id;
+      const live = new Set(message.groups?.map((group) => group.id));
+      for (const id of inactive.keys()) if (!live.has(id)) inactive.delete(id);
+      if (state.data && live.has(state.data.id)) {
+        inactive.set(state.data.id, {
+          id: state.data.id,
+          opened: [...state.opened],
+          chosen: state.chosen,
+          scroll: scroll ?? previous.scroll,
+        });
+      }
+      const restored = message.id
+        ? (inactive.get(message.id) ?? (previous.id === message.id ? previous : undefined))
+        : undefined;
+      if (message.id) inactive.delete(message.id);
       const chosenPath = state.data?.files.find((file) => file.index === state.chosen)?.path;
       const data =
         message.kind === 'selection'
@@ -51,16 +71,10 @@ export function createComparisonStore(saved: SavedComparisonState = {}) {
         data,
         chosen: refreshing
           ? data?.files.find((file) => file.path === chosenPath)?.index
-          : previous.id === data?.id
-            ? previous.chosen
-            : undefined,
-        opened: data ? state.opened : new Map(),
+          : restored?.chosen,
+        opened: refreshing ? state.opened : new Map(restored?.opened || []),
         folders: data ? fileFolderPaths(data.files) : [],
-        restoreScroll: !data
-          ? 0
-          : refreshing || previous.id === data.id
-            ? previous.scroll || 0
-            : undefined,
+        restoreScroll: refreshing ? (scroll ?? previous.scroll ?? 0) : (restored?.scroll ?? 0),
         revision: state.revision + 1,
       });
     },

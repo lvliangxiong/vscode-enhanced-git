@@ -69,7 +69,19 @@ export function Menu({ id }: { id: string }) {
           key={`${index}:${item.label ?? item.heading ?? 'separator'}`}
           item={item}
           variant={model.variant ?? (id === 'branch-menu' ? 'context' : 'view')}
-          onSubmenu={(anchor, focus) => setSubmenu({ item, anchor, focus })}
+          onSubmenu={(anchor, focus) => {
+            if (item.children) {
+              setSubmenu({ item, anchor, focus });
+            } else if (submenu) {
+              if (
+                menu.current
+                  ?.querySelector('.session-submenu')
+                  ?.contains(env.document.activeElement)
+              )
+                anchor.focus();
+              setSubmenu(null);
+            }
+          }}
           onAction={() => {
             if (!item.keepOpen) ui.closeMenu(id);
             item.action?.();
@@ -115,9 +127,7 @@ function MenuItem({
       aria-haspopup={item.children ? 'menu' : undefined}
       title={item.title}
       onClick={(event) => (item.children ? onSubmenu(event.currentTarget, true) : onAction())}
-      onPointerEnter={(event) => {
-        if (item.children) onSubmenu(event.currentTarget);
-      }}
+      onPointerEnter={(event) => onSubmenu(event.currentTarget)}
       onKeyDown={(event) => {
         if (item.children && event.key === 'ArrowRight') {
           event.preventDefault();

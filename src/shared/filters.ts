@@ -5,7 +5,6 @@ export interface FilterEntry {
   displayValues?: string[];
   heading?: string;
   separator?: boolean;
-  clearRecent?: boolean;
   recent?: boolean;
   checked?: boolean;
   branch?: { name: string; ref: string };
@@ -84,11 +83,7 @@ function searchEntries(items: FilterEntry[], query: string): FilterEntry[] {
     }
     if (entry.children) {
       const children = searchEntries(entry.children, query);
-      if (children.length)
-        result.push(
-          { heading: entry.label, ...(entry.clearRecent ? { clearRecent: true } : {}) },
-          ...children,
-        );
+      if (children.length) result.push({ heading: entry.label }, ...children);
       heading = undefined;
       continue;
     }

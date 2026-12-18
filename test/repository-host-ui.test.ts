@@ -36,7 +36,9 @@ test('repository switch retains instances and routes late data, state and status
     },
   });
   const message = host.receive;
-  const tabs = () => [...document.getElementById('repositories').children] as HTMLButtonElement[];
+  const tabs = () => [
+    ...document.querySelectorAll<HTMLButtonElement>('#repositories button[data-root]'),
+  ];
   const logs = document.getElementById('logs');
   const summary = document.getElementById('status');
   const popup = () => document.getElementById('selected-branches-popup');
@@ -72,7 +74,11 @@ test('repository switch retains instances and routes late data, state and status
     assert.equal(sent.at(-1).pane, '/b');
     const requests = sent.length;
     tabs()[0].click();
-    assert.equal(sent.length, requests, 'returning to a repository does not reload it');
+    assert.deepEqual(
+      sent.slice(requests),
+      [{ type: 'activeRepository', root: '/a' }],
+      'switching back remembers the tab without reloading it',
+    );
     assert.equal(logs.children[0], a.element);
     assert.equal(a.element.hidden, false);
     assert.equal(b.element.hidden, true);
@@ -220,6 +226,62 @@ test('external commit location selects the correct repository and waits for its 
     host.receive({ type: 'locateCommit', root: '/b', target: 'already-loaded' });
     assert.equal(frame.messages.at(-1).target, 'already-loaded');
     assert.equal(dom.document.querySelector('[data-root="/b"]').hasAttribute('hidden'), false);
+  } finally {
+    host.dispose();
+    await dom.dispose();
+  }
+});
+
+test('empty log offers a picker and only external tabs can be closed', async () => {
+  const dom = createReactDom('<style id="layout-style"></style><div id="host-app"></div>');
+  const { document, window } = dom;
+  const sent: any[] = [];
+  const disposed: (string | number)[] = [];
+  const host = mountRepositoryHost({
+    document,
+    window: window as any,
+    api: {
+      getState: () => ({}),
+      setState: (value) => value,
+      postMessage: (message) => sent.push(message),
+    },
+    paneFactory: (element, _html, options) => ({
+      element,
+      receive() {},
+      dispose() {
+        disposed.push(options.pane);
+      },
+    }),
+  });
+  try {
+    const emptyButton = () => document.querySelector<HTMLButtonElement>('.repository-empty button');
+    const close = () => document.querySelector<HTMLButtonElement>('[title="Close Repository"]');
+    assert.equal(emptyButton(), null);
+    host.receive({ type: 'repositories', repositories: [] });
+    assert.match(emptyButton()!.textContent, /Open Another Repository/);
+    emptyButton()!.click();
+    assert.deepEqual(sent.at(-1), { type: 'chooseRepository' });
+    const workspace = { root: '/workspace', name: 'Workspace' };
+    const external = { root: '/external', name: 'External', closable: true };
+    host.receive({ type: 'repositories', repositories: [workspace] });
+    assert.equal(emptyButton(), null);
+    assert.equal(close(), null);
+    document.querySelector<HTMLButtonElement>('footer [title="Open Another Repository…"]')!.click();
+    assert.deepEqual(sent.at(-1), { type: 'chooseRepository' });
+    host.receive({
+      type: 'repositories',
+      repositories: [workspace, external],
+      activeRoot: external.root,
+    });
+    assert.deepEqual(sent.at(-1), { type: 'openRepository', root: external.root });
+    host.receive({ type: 'repositoryDocument', ...external, html: '' });
+    close()!.click();
+    assert.deepEqual(sent.at(-1), { type: 'closeRepository', root: external.root });
+    host.receive({ type: 'repositories', repositories: [workspace] });
+    assert.deepEqual(disposed, [external.root]);
+    assert.equal(host.store.getState().active, workspace.root);
+    host.receive({ type: 'repositories', repositories: [] });
+    assert.ok(emptyButton());
   } finally {
     host.dispose();
     await dom.dispose();

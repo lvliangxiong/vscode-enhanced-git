@@ -53,6 +53,7 @@ export interface LogState extends BranchState {
   branchAnchor?: string;
   branchAnchorLocation?: string;
   treeOpen: ReadonlyMap<string, boolean>;
+  searchTreeOpen: ReadonlyMap<string, boolean>;
   branchToolsBusy: boolean;
   repositoryRemotes: string[];
   branchesCollapsed: boolean;
@@ -65,6 +66,10 @@ export interface LogState extends BranchState {
   status: string | string[];
   updatesAvailable: boolean;
   visible: boolean;
+}
+
+export function branchTreeKey(query: string) {
+  return query.trim() ? 'searchTreeOpen' : 'treeOpen';
 }
 
 export function emptyFilters(): FilterState {
@@ -120,7 +125,7 @@ export function createLogStore(
     pathOptions: [],
     graphSettings: {
       sort: saved.graphSettings?.sort === 'topological' ? 'topological' : 'date',
-      firstParent: Boolean(saved.graphSettings?.firstParent),
+      firstParent: false,
     },
     viewSettings: {
       compactRefs: true,
@@ -140,10 +145,11 @@ export function createLogStore(
     columnWidths: { author: 120, hash: 85, date: 170, signature: 105, ...saved.columnWidths },
     columnOrder: saved.columnOrder || ['subject', 'author', 'hash', 'date', 'signature'],
     search: '',
-    hideMerges: Boolean(saved.graphSettings?.hideMerges),
+    hideMerges: false,
     branchSearch: '',
     selectedBranchRefs: new Set(),
-    treeOpen: new Map(),
+    treeOpen: new Map(saved.treeOpen),
+    searchTreeOpen: new Map(),
     branchToolsBusy: false,
     repositoryRemotes: [],
     detailsCollapsed: layout?.detailsCollapsed === true,

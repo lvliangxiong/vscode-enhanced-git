@@ -7,7 +7,6 @@ export interface FilterRow extends HTMLDivElement {
   submenuEntries?: FilterEntry[];
 }
 export interface FilterMenuProps {
-  kind: string;
   activeIndex?: number;
   idPrefix?: string;
   expandedLabel?: string;
@@ -15,14 +14,12 @@ export interface FilterMenuProps {
   favorites: ReadonlySet<string>;
   register(index: number, row: FilterRow | null): void;
   favorite(ref: string): void;
-  clearRecent(): void;
   removeRecent(entry: FilterEntry): void;
   run(row: FilterRow, entry: FilterEntry): void;
   enter(row: FilterRow, entry: FilterEntry, index: number): void;
   leave(row: FilterRow, relatedTarget: EventTarget | null): void;
   arrowEnter(row: FilterRow, entry: FilterEntry): void;
   arrowLeave(): void;
-  clearEnter(): void;
   openSub(row: FilterRow, entry: FilterEntry): void;
 }
 export function FilterIcon({ name }: { name: string }) {
@@ -34,26 +31,6 @@ function stopActivation(event: KeyboardEvent) {
 function preventPointer(event: PointerEvent) {
   event.preventDefault();
   event.stopPropagation();
-}
-function ClearRecent({ kind, clearRecent, clearEnter }: FilterMenuProps) {
-  return (
-    <button
-      type="button"
-      className="filter-recent-clear"
-      title="Clear Recent"
-      aria-label={'Clear Recent ' + kind + ' filters'}
-      onPointerEnter={clearEnter}
-      onPointerDown={preventPointer}
-      onKeyDown={stopActivation}
-      onClick={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        clearRecent();
-      }}
-    >
-      <FilterIcon name="gc" />
-    </button>
-  );
 }
 function HighlightedLabel({ entry }: { entry: FilterEntry }) {
   if (!entry.label || !entry.matches?.length) return <>{entry.label}</>;
@@ -154,7 +131,6 @@ function FilterMenuItem({
       >
         <HighlightedLabel entry={entry} />
       </span>
-      {entry.clearRecent && <ClearRecent {...props} />}
       {entry.recent && (
         <>
           {entry.checked && <span className="filter-menu-icon">✓</span>}
@@ -200,20 +176,9 @@ export function FilterMenu(props: FilterMenuProps) {
         entry.separator || entry.heading ? (
           <div
             key={'heading-' + index}
-            className={
-              entry.heading
-                ? 'filter-menu-heading' + (entry.clearRecent ? ' filter-recent-heading' : '')
-                : 'filter-menu-separator'
-            }
+            className={entry.heading ? 'filter-menu-heading' : 'filter-menu-separator'}
           >
-            {entry.clearRecent ? (
-              <>
-                <span className="filter-menu-label">{entry.heading}</span>
-                <ClearRecent {...props} />
-              </>
-            ) : (
-              entry.heading
-            )}
+            {entry.heading}
           </div>
         ) : (
           <FilterMenuItem

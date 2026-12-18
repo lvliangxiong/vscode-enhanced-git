@@ -1,6 +1,7 @@
 import { Component, useMemo, type ReactNode } from 'react';
 import { useStore } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
+import { branchTreeKey } from '../state/log';
 import { BranchTree } from './branch-tree';
 import type { LogContext } from '../log/context';
 
@@ -63,7 +64,7 @@ export function BranchesContent({ ctx }: { ctx: LogContext }) {
       selectedHashes: state.selected,
       favorites: state.favorites,
       selectedRefs: state.selectedBranchRefs,
-      openGroups: state.treeOpen,
+      openGroups: state[branchTreeKey(state.branchSearch)],
       query: state.branchSearch.toLowerCase().trim(),
     })),
   );
@@ -75,9 +76,11 @@ export function BranchesContent({ ctx }: { ctx: LogContext }) {
       onContextMenu: ctx.actions.branches.openBranchMenu,
       onKeyDown: ctx.actions.branches.branchKey,
       onToggle(key: string, open: boolean) {
-        const current = ctx.store.getState().treeOpen;
+        const state = ctx.store.getState();
+        const field = branchTreeKey(state.branchSearch);
+        const current = state[field];
         if (current.get(key) === open) return;
-        ctx.store.setState({ treeOpen: new Map(current).set(key, open) });
+        ctx.store.setState({ [field]: new Map(current).set(key, open) });
       },
     }),
     [ctx],

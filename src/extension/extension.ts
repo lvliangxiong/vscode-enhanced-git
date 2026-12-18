@@ -1,14 +1,15 @@
+import { clearSavedLogFilters, saveLogPreferences } from './repositories/log-preferences';
 import { readStashes } from './git/stashes';
 import { openWorkingFile } from './views/open-working-file';
 import { switchRepositories } from './commands/switch-repositories';
 import { repositoryHostDocument, comparisonHostDocument } from './views/host-documents';
 import { createRepositoryFavorites } from './repositories/favorites';
-import { workspaceRepositories, repositoryLabels } from './repositories/discovery';
+import { repositoryRoot, workspaceRepositories, repositoryLabels } from './repositories/discovery';
 import { registerCommitFileDiffs } from './commands/commit-file-diffs';
 import { registerComparisonPanelToggle } from './commands/panel-toggle';
 import { openFileHistory } from './commands/file-history';
 import { FileHistoryView } from './views/file-history';
-import { registerHistoryDiffFiles } from './views/native-file-diff';
+import { bindDiffFile, registerHistoryDiffFiles } from './views/native-file-diff';
 import { ChangesView } from './views/changes-view';
 import { openMergeDiff, registerHistoricalMergeEditor } from './views/merge-diff';
 import { createRepositoryRecents } from './repositories/recents';
@@ -81,6 +82,7 @@ function activate(context: vscode.ExtensionContext) {
   );
   context.subscriptions.push(repositoryEvents);
   const now = () => performance.now();
+  void clearSavedLogFilters(context.workspaceState).catch(notifyError);
   const recents = createRepositoryRecents(context.workspaceState);
   const repositoryFavorites = createRepositoryFavorites(context.workspaceState);
 
@@ -168,12 +170,37 @@ function activate(context: vscode.ExtensionContext) {
         : vscode.commands.executeCommand('vscode-enhanced-git.log.focus'),
     ),
   );
-  async function openRepositoryLog() {
-    const repositories = repositoryLabels(await discoverRepositories());
-    if (!repositories.length) {
-      await vscode.window.showInformationMessage(
-        'Open a folder containing a Git repository first.',
+  // Extra tabs belong to this extension session, never to the workspace branch switcher.
+  const extraRoots = new Set<string>();
+  const updateComparisonRepositories = () =>
+    changesView.setRepositories([...repositoryEvents.roots(), ...extraRoots]);
+  context.subscriptions.push(repositoryEvents.subscribeRoots(updateComparisonRepositories));
+  updateComparisonRepositories();
+  async function chooseRepository() {
+    const [folder] =
+      (await vscode.window.showOpenDialog({
+        title: 'Open Another Repository',
+        openLabel: 'Open Repository',
+        canSelectFolders: true,
+        canSelectFiles: false,
+        canSelectMany: false,
+      })) ?? [];
+    if (!folder) return;
+    try {
+      return await repositoryRoot(folder.fsPath, git);
+    } catch {
+      throw new Error(
+        'Could not open a Git repository in the selected folder. Select a Git working tree or one of its subfolders.',
       );
+    }
+  }
+  async function openRepositoryLog() {
+    const repositories = repositoryLabels([
+      ...new Set([...(await discoverRepositories()), ...extraRoots]),
+    ]);
+    if (!repositories.length) {
+      const root = await chooseRepository().catch(notifyError);
+      if (root) createLogPanel(undefined, root);
       return;
     }
     const choice = await vscode.window.showQuickPick(
@@ -192,25 +219,45 @@ function activate(context: vscode.ExtensionContext) {
   function attachRepositoryHost(view) {
     watchLogVisibility(view);
     const nonce = crypto.randomBytes(16).toString('hex'),
-      documents = new Map();
+      documents = new Map<string, ReturnType<typeof attachLog>>();
     let roots: string[] = [],
+      pendingSelection: string | undefined,
+      choosing = false,
       ready = false,
       disposed = false,
       generation = 0;
+    let restoreActive = false;
     const publish = async () => {
       if (!ready || disposed) return;
       const request = ++generation;
       try {
         const result = await discoverRepositories();
-        if (pendingBottomLocate && !result.includes(pendingBottomLocate.root))
-          result.push(pendingBottomLocate.root);
         if (disposed || request !== generation) return;
-        roots = result;
+        if (pendingBottomLocate) extraRoots.add(pendingBottomLocate.root);
+        if (pendingSelection) extraRoots.add(pendingSelection);
+        for (const root of result) extraRoots.delete(root);
+        roots = [...result, ...extraRoots];
+        changesView.setRepositories(roots);
+        for (const [root, log] of documents) {
+          if (roots.includes(root)) continue;
+          log.dispose();
+          documents.delete(root);
+        }
+        const last = restoreActive
+          ? context.workspaceState.get<string>('vscode-enhanced-git.activeRepository')
+          : undefined;
+        const activeRoot = pendingSelection ?? (last && result.includes(last) ? last : undefined);
+        restoreActive = false;
+        pendingSelection = undefined;
         await view.webview.postMessage({
           type: 'repositories',
-          repositories: repositoryLabels(roots),
+          repositories: repositoryLabels(roots).map((repo) => ({
+            ...repo,
+            closable: extraRoots.has(repo.root),
+          })),
+          activeRoot,
         });
-        if (pendingBottomLocate) {
+        if (!disposed && request === generation && pendingBottomLocate) {
           const target = pendingBottomLocate;
           await view.webview.postMessage({ type: 'locateCommit', ...target });
           if (pendingBottomLocate === target) pendingBottomLocate = undefined;
@@ -230,21 +277,51 @@ function activate(context: vscode.ExtensionContext) {
       view.webview.onDidReceiveMessage(async (message) => {
         if (message.type === 'repositoryHostReady') {
           ready = true;
+          restoreActive = true;
+          await publish();
+        }
+        if (
+          message.type === 'activeRepository' &&
+          roots.includes(message.root) &&
+          !extraRoots.has(message.root)
+        )
+          await context.workspaceState.update('vscode-enhanced-git.activeRepository', message.root);
+        if (message.type === 'chooseRepository' && ready && !choosing) {
+          choosing = true;
+          try {
+            const root = await chooseRepository();
+            if (!root || disposed) return;
+            pendingSelection = root;
+            await publish();
+          } catch (error) {
+            if (!disposed) notifyError(error);
+          } finally {
+            choosing = false;
+          }
+        }
+        if (message.type === 'closeRepository' && extraRoots.delete(message.root)) {
+          if (pendingBottomLocate?.root === message.root) pendingBottomLocate = undefined;
+          if (pendingSelection === message.root) pendingSelection = undefined;
           await publish();
         }
         if (message.type === 'openRepository') {
           if (!roots.includes(message.root)) return;
           try {
-            if (!documents.has(message.root))
-              documents.set(
-                message.root,
-                attachLog(view, { nonce, root: message.root, pane: message.root, embedded: true }),
-              );
+            let log = documents.get(message.root);
+            if (!log) {
+              log = attachLog(view, {
+                nonce,
+                root: message.root,
+                pane: message.root,
+                embedded: true,
+              });
+              documents.set(message.root, log);
+            }
             await view.webview.postMessage({
               type: 'repositoryDocument',
               root: message.root,
               name: path.basename(message.root),
-              html: documents.get(message.root),
+              html: log.html,
             });
           } catch (error) {
             notifyError(error);
@@ -260,6 +337,8 @@ function activate(context: vscode.ExtensionContext) {
     view.onDidDispose(
       () => {
         disposed = true;
+        documents.forEach((log) => log.dispose());
+        documents.clear();
         if (bottomLogLocator === publish) bottomLogLocator = undefined;
         subscriptions.forEach((item) => item.dispose());
       },
@@ -288,13 +367,14 @@ function activate(context: vscode.ExtensionContext) {
         { start: comparison.pair[1], end: comparison.pair[0] },
         { start: comparison.pair[0], end: comparison.pair[1] },
       ];
-      const documents = panes.map((pair, pane) =>
-        attachLog(view, { nonce, root: comparison.root, pane, comparison: pair }),
+      const documents = panes.map(
+        (pair, pane) =>
+          attachLog(view, { nonce, root: comparison.root, pane, comparison: pair }).html,
       );
       view.webview.html = comparisonHostDocument(vscode, context, view, nonce, documents);
     } else {
       view.title = `Git Log — ${path.basename(repositoryRoot)}`;
-      view.webview.html = attachLog(view, { nonce, root: repositoryRoot });
+      view.webview.html = attachLog(view, { nonce, root: repositoryRoot }).html;
     }
   }
   function attachLog(view, options) {
@@ -312,10 +392,16 @@ function activate(context: vscode.ExtensionContext) {
     const readStats = createSelectionReader(async (root, hashes) =>
       readSelectionStats(root, (await readSelection(root, hashes)).items),
     );
-    const nonce = options.nonce;
+    const document = logDocument(vscode, context, view, options, root);
+    const html =
+      options.comparison || options.embedded
+        ? bundlePane(document, path.join(context.extensionUri.fsPath, 'out/webview'), options.nonce)
+        : document;
+    let disposed = false;
     const post = async (message) => {
       if (root && Array.isArray(message.branches))
         message = { ...message, headLabel: await headLabel(root, message.branches) };
+      if (disposed) return false;
       return view.webview.postMessage(
         options.pane === undefined ? message : { ...message, pane: options.pane },
       );
@@ -343,31 +429,24 @@ function activate(context: vscode.ExtensionContext) {
         })
         .catch((error) => timingOutput.appendLine(`Branch refresh failed: ${error.message}`));
     });
-    view.onDidDispose(
-      () => {
-        branchRequest++;
-        historyCache.clear();
-        repositoryListener.dispose();
-      },
-      null,
-      context.subscriptions,
-    );
     const iconListener = iconThemes.subscribe(() => void post({ type: 'fileIconsChanged' }));
-    view.onDidDispose(() => iconListener.dispose(), null, context.subscriptions);
     const recentListener = recents.subscribe((changedRoot, groups) => {
       if (repositoryEvents.matches(root, changedRoot))
         void post({ type: 'filterRecents', recents: groups });
     });
-    view.onDidDispose(() => recentListener.dispose(), null, context.subscriptions);
     const favoriteListener = repositoryFavorites.subscribe((changedRoot, snapshot) => {
       if (repositoryEvents.matches(root, changedRoot))
         void post({ type: 'favorites', root, ...snapshot });
     });
-    view.onDidDispose(() => favoriteListener.dispose(), null, context.subscriptions);
-    const html = logDocument(vscode, context, view, options, root);
+    const listeners: vscode.Disposable[] = [
+      repositoryListener,
+      iconListener,
+      recentListener,
+      favoriteListener,
+    ];
     view.webview.onDidReceiveMessage(
       async (msg) => {
-        if (msg.pane !== options.pane) return;
+        if (disposed || msg.pane !== options.pane) return;
         const started = now(),
           timings: Record<string, number> = {};
         const measure = async (name, task) => {
@@ -393,6 +472,11 @@ function activate(context: vscode.ExtensionContext) {
             timingOutput.appendLine(
               JSON.stringify({ phase: 'webview', requestId: msg.requestId, ...values }),
             );
+            return;
+          }
+          if (msg.type === 'logPreferences') {
+            if (root && !options.comparison)
+              await saveLogPreferences(context.workspaceState, root, msg.changes);
             return;
           }
           if (msg.type === 'layoutState') {
@@ -521,7 +605,11 @@ function activate(context: vscode.ExtensionContext) {
             createLogPanel({ root, pair });
             return;
           }
-          if (msg.type === 'commitAction' && msg.action === 'cherry-pick' && root) {
+          if (
+            msg.type === 'commitAction' &&
+            ['cherry-pick', 'cherry-pick-to'].includes(msg.action) &&
+            root
+          ) {
             const targetRoot = root;
             let locked = false,
               refresh = false;
@@ -531,7 +619,8 @@ function activate(context: vscode.ExtensionContext) {
               busy = true;
               gitWriteLocks.add(targetRoot);
               locked = true;
-              const pending = await cherryPickPending(targetRoot);
+              const toBranch = msg.action === 'cherry-pick-to';
+              const pending = !toBranch && (await cherryPickPending(targetRoot));
               if (
                 !pending &&
                 (!Array.isArray(msg.hashes) ||
@@ -541,9 +630,15 @@ function activate(context: vscode.ExtensionContext) {
                 throw Error('Select commits from the current log');
               const chosen = new Set(msg.hashes || []);
               const hashes = commits.filter((c) => chosen.has(c.hash)).map((c) => c.hash);
-              // A failed sequence can still have applied earlier commits.
               refresh = true;
-              await runCherryPick(vscode, targetRoot, hashes);
+              refresh = await runCherryPick(
+                vscode,
+                targetRoot,
+                hashes,
+                toBranch,
+                gitWriteLocks,
+                (dir) => repositoryEvents.invalidate(dir),
+              );
             } finally {
               if (locked) {
                 busy = false;
@@ -664,10 +759,13 @@ function activate(context: vscode.ExtensionContext) {
           }
           if (['branchFiles', 'commitFiles'].includes(msg.type) && root) {
             const currentRoot = root;
-            await changesView.show(currentRoot, () =>
-              msg.type === 'commitFiles'
-                ? commitFiles(currentRoot, msg.hashes)
-                : branchFiles(currentRoot, msg.refs),
+            await changesView.show(
+              currentRoot,
+              () =>
+                msg.type === 'commitFiles'
+                  ? commitFiles(currentRoot, msg.hashes)
+                  : branchFiles(currentRoot, msg.refs),
+              msg.type === 'branchFiles' ? msg.refs : undefined,
             );
             return;
           }
@@ -1178,6 +1276,13 @@ function activate(context: vscode.ExtensionContext) {
                   }).toString(),
                 });
                 snapshots.set(uri.toString(), text);
+                bindDiffFile(
+                  vscode,
+                  context,
+                  uri,
+                  currentRoot,
+                  change.after?.path || change.before?.path || change.path,
+                );
                 return uri;
               };
               const revisionLabel = (revision) => (revision ? revision.hash.slice(0, 8) : 'Empty');
@@ -1234,6 +1339,7 @@ function activate(context: vscode.ExtensionContext) {
                 query: crypto.randomUUID() + '-' + rev,
               });
               snapshots.set(uri.toString(), text);
+              bindDiffFile(vscode, context, uri, root, msg.path);
               return uri;
             };
             await vscode.commands.executeCommand(
@@ -1256,11 +1362,19 @@ function activate(context: vscode.ExtensionContext) {
         }
       },
       null,
-      context.subscriptions,
+      listeners,
     );
-    if (!options.comparison && !options.embedded) return html;
-    // Bundle a self-contained pane; the host mounts it in Shadow DOM, not an iframe.
-    return bundlePane(html, path.join(context.extensionUri.fsPath, 'out/webview'), nonce);
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      branchRequest++;
+      sequence++;
+      selectionVersion++;
+      historyCache.clear();
+      listeners.forEach((listener) => listener.dispose());
+    };
+    if (!options.embedded) view.onDidDispose(dispose, null, context.subscriptions);
+    return { html, dispose };
   }
 }
 export { activate };

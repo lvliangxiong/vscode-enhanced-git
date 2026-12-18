@@ -33,7 +33,9 @@ Source and support: [GitHub repository](https://github.com/lvliangxiong/vscode-e
 
 ## Opening and navigating the log
 
-Open a Git repository in VS Code and press `Option+G` on macOS or `Alt+G` on other platforms, or run `Enhanced Git: Open Git Log`. Use the bottom tabs to switch repositories in a multi-repository workspace.
+Press `Option+G` on macOS or `Alt+G` on other platforms, or run `Enhanced Git: Open Git Log`. Use the bottom tabs to switch repositories.
+
+If no repository is detected, click **Open Another Repository…** and select a repository or one of its subfolders. Use **+** next to the tabs to open more repositories. These extra tabs last for the current session. Close them with **×** without changing your VS Code workspace. Workspace repositories stay in the tab bar.
 
 | Area        | Interaction                                                                                                                                                                         |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -42,6 +44,8 @@ Open a Git repository in VS Code and press `Option+G` on macOS or `Alt+G` on oth
 | Third pane  | Browse changed files and details for the selection. Double-click a file or press Enter to open a diff. Combined changes from a two-parent merge can open the three-pane Merge Diff. |
 
 The first and third panes can collapse completely using their toolbar buttons or by dragging their dividers to a very narrow width. The branch list and the file list in the upper part of the third pane support horizontal scrolling.
+
+Git Log remembers pane sizes, collapsed panes, branch tree expansion, column order and widths, display options, sort order and preview settings per repository in the current workspace. A new log starts without active filters.
 
 Drag commit columns to reorder them. When resizing a column boundary, only the immediately adjacent column on the left changes width; all visible columns on the right share the adjustment according to their remaining capacity toward their minimum or maximum width.
 
@@ -73,7 +77,7 @@ Comparison semantics:
 - Multiple selected commits are combined in log order to determine each file's before and after revisions. Noncontiguous or cross-branch selections may include content introduced by unselected commits; this is not equivalent to replaying only the selected patches.
 - An ordinary merge's combined list contains files changed relative to every parent. No merge conflicts means this combined list is empty; it does not reconstruct the original manual conflict-resolution process. Changes relative to each parent can be expanded separately.
 - The three-pane Merge Diff inspects a committed merge result. It does not write to the working tree or resolve an ongoing Git conflict. Native Style uses aligned blank blocks and addition/deletion markers; JetBrains Style uses continuous code and connectors between panes.
-- File Diffs retains its comparison endpoints. Refresh reads the same comparison again. When the built-in Git extension in VS Code exposes the history item API, its graph offers Show Commit File Diffs and Locate in Git Log.
+- File Diffs restores comparison groups and the last active group when you reopen the same workspace. It reads the active comparison from Git when the sidebar opens and loads other groups when selected. The subtitle shows the current comparison and includes the repository name when multiple repositories are open. Use Switch File Comparison in the title bar to search and switch groups. The button is disabled for a single group. Choose Close Comparison from the … menu to remove the active group. Refresh updates only the active comparison. Clear All Comparisons removes every group. When the built-in Git extension in VS Code exposes the history item API, its graph offers Show Commit File Diffs and Locate in Git Log.
 
 ## Switching branches across repositories
 
@@ -82,6 +86,11 @@ Run `Enhanced Git: Switch Branch in All Repositories`, enter a branch name, and 
 An existing local branch is checked out directly. A unique remote-tracking match creates a corresponding local tracking branch. If another worktree has the target local branch checked out, the repository switches to that branch's commit in detached HEAD mode. Missing branches, ambiguous remote matches, and local changes blocking checkout are reported per repository through native notifications. Changes are not forcibly overwritten.
 
 Cherry-pick applies selected commits from bottom to top in the log and supports continuing, skipping, or aborting after conflicts. Merge commits requiring a mainline parent are not supported by this action.
+
+Right-click selected commits and choose **Cherry-pick to…** to select another local branch without switching your current checkout.
+
+- If the target is checked out in another worktree, Enhanced Git runs the sequence there. On conflict, choose **Open Workspace** to resolve it in a new window or **Abort** to undo the entire sequence. Dismissing the prompt leaves the sequence in progress.
+- Otherwise, Enhanced Git uses a temporary worktree and updates the branch only if all commits apply. On conflict it reports the affected files and removes the temporary worktree.
 
 ## Settings, loading, and refresh
 

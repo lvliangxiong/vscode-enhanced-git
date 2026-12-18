@@ -56,10 +56,6 @@ export function createFiltersController(ctx: LogContext): FiltersController {
       });
       send('filterRecent', { kind, values, remove: true });
     },
-    clearRecent(kind: RecentKind) {
-      store.setState({ filterRecents: { ...state().filterRecents, [kind]: [] } });
-      send('filterRecent', { kind, values: [], clear: true });
-    },
     pathChildren(path) {
       if (disposed) return Promise.reject(new Error('Log session disposed'));
       return new Promise<FilterPath[]>((resolve, reject) => {

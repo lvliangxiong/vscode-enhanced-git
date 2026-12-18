@@ -59,17 +59,52 @@ button {
   background: transparent;
   white-space: nowrap;
 }
-#repositories button {
-  padding: 0 8px;
+.repository-empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  text-align: center;
+  font-size: var(--vscode-font-size, 13px);
+  color: var(--vscode-descriptionForeground);
+}
+.repository-empty button {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: 3px;
+  padding: 4px 12px;
+}
+.repository-empty button:hover {
+  background: var(--vscode-button-hoverBackground);
+}
+.repository-tab {
+  display: flex;
+  flex: none;
   border-bottom: 2px solid transparent;
 }
-#repositories button:hover {
+.repository-tab [data-root] {
+  padding: 0 8px;
+}
+.repository-tab:hover,
+.repository-action:hover {
   background: var(--vscode-toolbar-hoverBackground);
 }
-#repositories button[aria-pressed='true'] {
+.repository-tab:has([aria-pressed='true']) {
   color: var(--vscode-foreground);
   border-bottom-color: var(--vscode-panelTitle-activeBorder, var(--vscode-focusBorder));
   background: var(--vscode-list-inactiveSelectionBackground);
+}
+.repository-action {
+  display: grid;
+  place-items: center;
+  align-self: center;
+  flex: none;
+  padding: 1px;
+  margin-right: 3px;
+  border-radius: 3px;
 }
 button:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);

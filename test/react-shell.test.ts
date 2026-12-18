@@ -226,3 +226,39 @@ test('nested checkbox menu preserves focus and check state; Escape closes one le
     await app.dispose();
   }
 });
+
+test('Columns stays open inside the submenu and closes on hover over a sibling option', async () => {
+  const app = await setup();
+  const { ui, document, window } = app;
+  const hover = async (target: Element) => {
+    target.dispatchEvent(new window.MouseEvent('pointerover', { bubbles: true }));
+    await settle();
+  };
+  try {
+    ui.openMenu('view-menu', {
+      label: 'View Options',
+      anchor: document.getElementById('view-options'),
+      items: [
+        { label: 'Long Edges' },
+        { label: 'Columns', children: [{ label: 'Author', keepOpen: true }] },
+      ],
+    });
+    await settle();
+    const menu = document.getElementById('view-menu');
+    const [edges, columns] = menu.querySelectorAll<HTMLElement>(':scope > button');
+    await hover(columns);
+    const author = menu.querySelector<HTMLElement>('.session-submenu button');
+    assert.ok(author);
+    await hover(author);
+    assert.ok(author.isConnected);
+    author.focus();
+    await hover(edges);
+    assert.equal(menu.querySelector('.session-submenu'), null);
+    assert.equal(menu.hidden, false);
+    assert.equal(document.activeElement, edges);
+    await hover(columns);
+    assert.ok(menu.querySelector('.session-submenu'));
+  } finally {
+    await app.dispose();
+  }
+});

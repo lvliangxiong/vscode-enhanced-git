@@ -10,7 +10,7 @@ const {
   commitLocalFiles,
   selectionDetails,
 } = require('../out/extension/git/index');
-function fixture() {
+function fixture(workspaceState = undefined) {
   const commands = new Map(),
     contexts = new Map(),
     messages = [],
@@ -38,7 +38,7 @@ function fixture() {
     },
     window: { showErrorMessage: async (message) => errors.push(message) },
   };
-  const view = new ChangesView(vscode, { subscriptions: [] }, snapshots);
+  const view = new ChangesView(vscode, { subscriptions: [], workspaceState }, snapshots);
   view.view = { webview: { postMessage: async (message) => messages.push(message) } };
   view.ready = true;
   return {
@@ -97,7 +97,7 @@ test('reset clears the comparison and ignores an in-flight refresh or new compar
     result = { pair: [{ name: 'a' }, { name: 'b' }], files: [] };
   await f.view.show('/repo', async () => result);
   let finish;
-  f.view.loadComparison = () =>
+  f.view.active.load = () =>
     new Promise((resolve) => {
       finish = resolve;
     });
@@ -108,7 +108,7 @@ test('reset clears the comparison and ignores an in-flight refresh or new compar
   assert.equal(cleared.type, 'branchChanges');
   assert.equal(cleared.pair, undefined);
   assert.equal(f.view.view.description, undefined);
-  assert.equal(f.view.loadComparison, undefined);
+  assert.equal(f.view.active, undefined);
   assert.equal(f.contexts.get('vscode-enhanced-git.changes.hasComparison'), false);
   assert.equal(f.contexts.get('vscode-enhanced-git.changes.refreshing'), false);
   finish(result);
@@ -136,7 +136,7 @@ test('a stale refresh cannot clear the busy state of a newer refresh after reset
     result = { pair: [{ name: 'a' }, { name: 'b' }], files: [] };
   await f.view.show('/old', async () => result);
   let failOld, finishNew;
-  f.view.loadComparison = () =>
+  f.view.active.load = () =>
     new Promise((_resolve, reject) => {
       failOld = reject;
     });
@@ -144,7 +144,7 @@ test('a stale refresh cannot clear the busy state of a newer refresh after reset
   await new Promise(setImmediate);
   await f.reset();
   await f.view.show('/new', async () => result);
-  f.view.loadComparison = () =>
+  f.view.active.load = () =>
     new Promise((resolve) => {
       finishNew = resolve;
     });
@@ -209,7 +209,7 @@ test('refresh deduplicates clicks, ignores replaced comparisons, and preserves r
   finish(result);
   await pending;
   assert.equal(f.view.comparison, second);
-  f.view.loadComparison = async () => {
+  f.view.active.load = async () => {
     throw Error('branch missing');
   };
   await f.refresh();
@@ -303,6 +303,165 @@ test('selection sidebar retains fixed commits and opens actual per-file revision
     assert.equal(f.messages.at(-1).type, 'branchChanges');
     assert.equal(f.messages.at(-1).commits, undefined);
     assert.equal(f.contexts.get('vscode-enhanced-git.changes.hasComparison'), false);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('File Diffs switches repositories, refreshes only the active group and closes it independently', async () => {
+  const f = fixture();
+  let loads = 0;
+  await f.view.show('/first', async () => ({
+    pair: [{ name: 'main' }, { name: 'release' }],
+    files: [],
+    version: ++loads,
+  }));
+  assert.equal(f.view.view.description, 'main ↔ release');
+  f.view.setRepositories(['/first', '/second']);
+  assert.equal(f.view.view.description, 'first · main ↔ release');
+  f.view.setRepositories(['/first']);
+  const first = f.messages.at(-1).id;
+  await f.view.show('/second', async () => ({
+    kind: 'selection',
+    commits: [{ hash: 'a'.repeat(40), subject: 'Fix' }],
+    files: [],
+  }));
+  const second = f.messages.at(-1).id;
+  const groups = f.messages.at(-1).groups;
+  assert.deepEqual(
+    groups.map((g) => g.id),
+    [second, first],
+  );
+  assert.match(groups[0].label, /second.*aaaaaaaa.*Fix/);
+  assert.match(groups[1].label, /first.*main ↔ release/);
+  assert.equal(f.view.view.description, 'second · 0 files');
+  const pick = f.commands.get('vscode-enhanced-git.changes.pick');
+  assert.equal(f.contexts.get('vscode-enhanced-git.changes.multiple'), true);
+  f.view.vscode.window.showQuickPick = async () => undefined;
+  await pick();
+  assert.equal(f.view.comparison.id, second);
+  f.view.vscode.window.showQuickPick = async (items, options) => {
+    assert.equal(options.matchOnDetail, true);
+    assert.match(items[0].description, /Current/);
+    assert.equal(items[0].label, 'second · aaaaaaaa Fix');
+    assert.equal(items[1].label, 'first · main ↔ release');
+    assert.equal(items[1].detail, '/first');
+    return items[1];
+  };
+  await pick();
+  assert.equal(f.messages.at(-1).repository, '/first');
+  assert.equal(loads, 1);
+  await f.refresh();
+  assert.equal(loads, 2);
+  const refreshed = f.messages.at(-1);
+  assert.equal(refreshed.previousId, first);
+  assert.deepEqual(
+    refreshed.groups.map((g) => g.id),
+    [second, refreshed.id],
+  );
+  await f.view.closeGroup(first);
+  assert.equal(f.messages.at(-1), refreshed);
+  assert.equal(f.view.view.description, 'first · main ↔ release');
+  await f.commands.get('vscode-enhanced-git.changes.close')();
+  assert.equal(f.messages.at(-1).id, second);
+  assert.equal(f.messages.at(-1).type, 'selectionChanges');
+  assert.equal(f.messages.at(-1).groups.length, 1);
+  assert.equal(f.contexts.get('vscode-enhanced-git.changes.multiple'), false);
+  f.view.vscode.window.showQuickPick = () =>
+    assert.fail('Single comparison must not open a picker');
+  await pick();
+  assert.deepEqual(f.errors, []);
+  await f.reset();
+  assert.deepEqual(f.messages.at(-1).groups, []);
+});
+
+test('a late comparison stays available without displacing the newer one', async () => {
+  const f = fixture();
+  let complete;
+  const result = { pair: [{ name: 'a' }, { name: 'b' }], files: [] };
+  const slow = f.view.show(
+    '/slow',
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  );
+  await f.view.show('/fast', async () => result);
+  complete(result);
+  await slow;
+  assert.equal(f.messages.at(-1).repository, '/fast');
+  assert.deepEqual(
+    f.messages.at(-1).groups.map((group) => group.repository),
+    ['/fast', '/slow'],
+  );
+});
+
+test('File Diffs restores workspace groups on demand and remembers switches, close and clear', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'enhanced-git-restore-'));
+  const storage = new Map();
+  const state = {
+    get: (key) => storage.get(key),
+    update: async (key, value) => {
+      if (value === undefined) storage.delete(key);
+      else storage.set(key, JSON.parse(JSON.stringify(value)));
+    },
+  };
+  try {
+    await git(root, ['init', '-b', 'main']);
+    await git(root, ['config', 'user.name', 'Fixture']);
+    await git(root, ['config', 'user.email', 'fixture@example.com']);
+    const file = path.join(root, 'example.txt');
+    await fs.writeFile(file, 'base');
+    await git(root, ['add', '.']);
+    await git(root, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'base']);
+    const hash = (await git(root, ['rev-parse', 'HEAD'])).trim();
+    await git(root, ['branch', 'base']);
+    const refs = ['refs/heads/base', 'HEAD'];
+    const initial = fixture(state);
+    await initial.view.show(root, () => branchFiles(root, refs), refs);
+    const first = initial.view.comparison.id;
+    await initial.view.show(root, () => commitLocalFiles(root, hash));
+    await initial.view.show(root, async () => ({
+      kind: 'selection',
+      commits: [{ hash, subject: 'base' }],
+      files: (await selectionDetails(root, [hash])).files,
+    }));
+    await initial.view.switchGroup(first);
+    assert.ok(!JSON.stringify([...storage.values()]).includes('example.txt'));
+    await fs.writeFile(file, 'updated');
+    await git(root, ['-c', 'commit.gpgsign=false', 'commit', '-am', 'update']);
+    const restored = fixture(state);
+    await restored.view.present();
+    assert.deepEqual(restored.focus, []);
+    assert.equal(restored.view.comparison.files[0].path, 'example.txt');
+    const groups = restored.messages.at(-1).groups;
+    assert.equal(groups.length, 3);
+    assert.equal(groups[2].id, restored.view.comparison.id);
+    await restored.view.switchGroup(groups[0].id);
+    assert.equal(restored.view.comparison.commits[0].hash, hash);
+    assert.equal(restored.view.comparison.files[0].status, 'A');
+    await restored.view.closeGroup(restored.view.comparison.id);
+    assert.equal(restored.view.comparison.files[0].after.workingTree, true);
+    await fs.writeFile(file, 'base');
+    const reopened = fixture(state);
+    await reopened.view.present();
+    assert.equal(reopened.messages.at(-1).groups.length, 2);
+    assert.equal(reopened.view.comparison.pair[1].kind, 'workingTree');
+    assert.equal(reopened.view.comparison.files.length, 0);
+    await git(root, ['branch', '-D', 'base']);
+    await assert.rejects(
+      reopened.view.switchGroup(reopened.messages.at(-1).groups[1].id),
+      /no longer exists/,
+    );
+    assert.match(reopened.messages.at(-1).restoreMessage, /Refresh to retry/);
+    assert.equal(reopened.messages.at(-1).groups.length, 2);
+    await git(root, ['branch', 'base', hash]);
+    await reopened.refresh();
+    assert.equal(reopened.messages.at(-1).restoreMessage, undefined);
+    assert.equal(reopened.view.comparison.files[0].path, 'example.txt');
+    await reopened.reset();
+    assert.equal(fixture(state).view.comparison, undefined);
+    assert.equal(storage.size, 0);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

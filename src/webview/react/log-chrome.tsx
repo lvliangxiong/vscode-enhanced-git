@@ -31,7 +31,7 @@ function sessionButton(
     return {
       hidden: !state.branchSearch,
       onClick: () => {
-        ctx.store.setState({ branchSearch: '' });
+        ctx.store.setState({ branchSearch: '', searchTreeOpen: new Map() });
         ctx.env.$('branchesSearch').focus();
       },
     };
@@ -128,7 +128,7 @@ export function SearchInput({ branch = false }: { branch?: boolean }) {
       onInput={(event) => {
         if (!ctx) return;
         const value = event.currentTarget.value;
-        if (branch) ctx.store.setState({ branchSearch: value });
+        if (branch) ctx.store.setState({ branchSearch: value, searchTreeOpen: new Map() });
         else ctx.actions.history.setSearch(value);
       }}
       onChange={() => {}}
@@ -212,6 +212,7 @@ function buttonFields(id: string): readonly (keyof LogState)[] {
       'selectedBranchRefs',
       'favorites',
       'treeOpen',
+      'searchTreeOpen',
       'branchSearch',
       'branchToolsBusy',
       'repositoryRemotes',

@@ -55,11 +55,14 @@ test('hover expands only clipped titles, keeps the same target timer, and forwar
       ),
     );
     const subject = t.list.querySelector<HTMLElement>('.subject-text');
+    subject.dataset.left = '610';
     t.event(subject, 'pointerover');
     t.event(subject, 'pointerover');
     await t.tick(170);
     assert.equal(t.popup.hidden, false);
     assert.equal(t.popup.textContent, 'full commit title');
+    assert.equal(t.style.left, '610px');
+    assert.equal(t.style.maxWidth, '182px');
     t.event(subject, 'pointerout', { relatedTarget: t.popup });
     assert.equal(t.popup.hidden, false);
     t.event(t.popup, 'click', { shiftKey: true, clientX: 150, clientY: 62 });

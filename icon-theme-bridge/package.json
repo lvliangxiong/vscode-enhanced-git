@@ -3,7 +3,7 @@
   "displayName": "Enhanced Git File Icon Theme Bridge",
   "description": "Brings your VS Code file icons and syntax highlighting to Enhanced Git, including in Remote-SSH workspaces.",
   "publisher": "lvliangxiong",
-  "version": "1.0.0",
+  "version": "1.0.16",
   "engines": {
     "vscode": "^1.85.0"
   },

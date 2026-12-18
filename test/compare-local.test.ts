@@ -49,11 +49,15 @@ test('compare local uses commit to working tree, including staged/unstaged chang
         from: (args) => uri(args.scheme, args.path + '?' + args.query),
         file: (value) => uri('file', value),
       },
-      commands: { executeCommand: async (...args) => calls.push(args) },
+      commands: {
+        registerCommand: () => ({ dispose() {} }),
+        executeCommand: async (...args) => calls.push(args),
+      },
     };
-    const view = Object.create(ChangesView.prototype);
-    Object.assign(view, { vscode, snapshots, comparison: { ...result, root, id: 'test' } });
-    await view.openFile({ id: 'test', index: find('modified').index });
+    const view = new ChangesView(vscode, { subscriptions: [] }, snapshots);
+    await view.show(root, async () => result);
+    calls.length = 0;
+    await view.openFile({ id: view.comparison.id, index: find('modified').index });
     assert.equal(calls[0][0], 'vscode.diff');
     assert.equal(snapshots.get(calls[0][1].toString()), 'modified original\n');
     assert.equal(calls[0][2].scheme, 'file');

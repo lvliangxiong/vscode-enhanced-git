@@ -7,6 +7,8 @@ const { git } = require('../out/extension/git/client');
 const {
   prepareCherryPick,
   executeCherryPick,
+  executeCherryPickTo,
+  cherryPickTargets,
   cherryPickPending,
   recoverCherryPick,
 } = require('../out/extension/git/cherry-pick');
@@ -135,7 +137,8 @@ test('shared command confirms the target, respects cancellation and routes Abort
         dialogs.push({ message, options });
         return accept ? action : undefined;
       },
-      showQuickPick: async (choices) => choices.find((choice) => choice.action === recovery),
+      showQuickPick: async (choices) =>
+        choices.find((choice) => choice.action === recovery || choice.label === 'topic'),
       withProgress: async (_options, task) => task(),
     },
   };
@@ -143,7 +146,10 @@ test('shared command confirms the target, respects cancellation and routes Abort
   assert.equal((await git(root, ['rev-parse', 'HEAD'])).trim(), base);
   assert.match(dialogs[0].message, /onto main/);
   assert.match(dialogs[0].options.detail, /first/);
+  assert.equal(await runCherryPick(vscode, root, [first], true), false);
+  assert.match(dialogs.at(-1).message, /onto topic/);
   vscode.workspace.isTrusted = false;
+  await assert.rejects(runCherryPick(vscode, root, [first], true), /Trust/);
   await assert.rejects(runCherryPick(vscode, root, [first]), /Trust/);
   vscode.workspace.isTrusted = true;
   await write('one', 'different\n');
@@ -151,6 +157,10 @@ test('shared command confirms the target, respects cancellation and routes Abort
   accept = true;
   await assert.rejects(runCherryPick(vscode, root, [first]), /remains in progress/);
   assert.equal(await cherryPickPending(root), true);
+  await assert.rejects(
+    runCherryPick(vscode, root, [first], true),
+    /Finish the current cherry-pick/,
+  );
   accept = false;
   assert.equal(await runCherryPick(vscode, root, []), false, 'Abort is confirmed separately');
   assert.equal(await cherryPickPending(root), true);
@@ -159,3 +169,147 @@ test('shared command confirms the target, respects cancellation and routes Abort
   assert.equal(await cherryPickPending(root), false);
   assert.equal((await git(root, ['rev-parse', 'HEAD'])).trim(), target);
 });
+
+test('Cherry-pick to applies non-adjacent commits without touching the active checkout', async (t) => {
+  const { root, write, first, second, base } = await fixture(t);
+  await git(root, ['branch', 'release/test', base]);
+  await write('base', 'staged\n');
+  await git(root, ['add', 'base']);
+  await write('base', 'unstaged\n');
+  await write('one', 'untracked\n');
+  const snapshot = async () =>
+    Promise.all([
+      git(root, ['symbolic-ref', 'HEAD']),
+      git(root, ['rev-parse', 'HEAD']),
+      git(root, ['reflog', 'show', 'HEAD']),
+      git(root, ['diff', '--cached']),
+      git(root, ['diff']),
+      fs.readFile(path.join(root, 'one'), 'utf8'),
+      git(root, ['worktree', 'list', '--porcelain']),
+    ]);
+  const before = await snapshot();
+  const targets = await cherryPickTargets(root);
+  assert.deepEqual(targets.map((item) => item.branch).sort(), [
+    'refs/heads/release/test',
+    'refs/heads/topic',
+  ]);
+  const target = targets.find((item) => item.branch === 'refs/heads/release/test');
+  const plan = await prepareCherryPick(root, [second, first, first], target);
+  await executeCherryPickTo(root, plan);
+  assert.deepEqual(await snapshot(), before);
+  assert.equal(await git(root, ['show', 'release/test:one']), 'first\nsecond\n');
+  assert.equal(
+    await git(root, ['log', '--reverse', '--format=%s', 'main..release/test']),
+    'first\nsecond\n',
+  );
+  await assert.rejects(executeCherryPickTo(root, plan), /target branch changed/);
+});
+
+test('Cherry-pick to discards a partial sequence on conflict or empty pick', async (t) => {
+  const { root, write, commit, first, middle } = await fixture(t);
+  await write('one', 'conflict\n');
+  const head = await commit('target conflict');
+  await git(root, ['branch', 'release']);
+  const before = await git(root, ['worktree', 'list', '--porcelain']);
+  const targets = await cherryPickTargets(root);
+  const release = targets.find((item) => item.branch === 'refs/heads/release');
+  const plan = await prepareCherryPick(root, [first, middle], release);
+  await assert.rejects(executeCherryPickTo(root, plan), /Conflicts:\s+one/);
+  assert.equal((await git(root, ['rev-parse', 'release'])).trim(), head);
+  const topic = targets.find((item) => item.branch === 'refs/heads/topic');
+  await assert.rejects(
+    executeCherryPickTo(root, await prepareCherryPick(root, [middle], topic)),
+    /would be empty/,
+  );
+  assert.equal((await git(root, ['rev-parse', 'topic'])).trim(), topic.head);
+  assert.equal(await cherryPickPending(root), false);
+  assert.equal(await git(root, ['worktree', 'list', '--porcelain']), before);
+  assert.equal(await git(root, ['status', '--porcelain', '--untracked-files=no']), '');
+});
+
+test('Cherry-pick to rechecks the checkout and applies commits in the selected worktree', async (t) => {
+  const { root, first, base } = await fixture(t);
+  await git(root, ['branch', 'release', base]);
+  const plan = await prepareCherryPick(root, [first], { branch: 'refs/heads/release', head: base });
+  const other = path.join(root, 'other worktree');
+  await git(root, ['worktree', 'add', other, 'release']);
+  await assert.rejects(executeCherryPickTo(root, plan), /worktree changed/);
+  const target = (await cherryPickTargets(root)).find(
+    (item) => item.branch === 'refs/heads/release',
+  );
+  assert.equal(await fs.realpath(target.worktree), await fs.realpath(other));
+  const linked = await prepareCherryPick(root, [first], target);
+  const before = await git(root, ['reflog', 'show', 'HEAD']);
+  await fs.writeFile(path.join(other, 'one'), 'local\n');
+  await assert.rejects(executeCherryPickTo(root, linked), /Cherry-pick to release failed/);
+  assert.equal(await fs.readFile(path.join(other, 'one'), 'utf8'), 'local\n');
+  assert.equal((await git(other, ['rev-parse', 'HEAD'])).trim(), base);
+  await fs.unlink(path.join(other, 'one'));
+  await fs.writeFile(path.join(other, 'base'), 'unrelated\n');
+  await executeCherryPickTo(root, linked);
+  assert.equal(await fs.readFile(path.join(other, 'one'), 'utf8'), 'first\n');
+  assert.equal(await fs.readFile(path.join(other, 'base'), 'utf8'), 'unrelated\n');
+  assert.equal(await git(other, ['status', '--porcelain']), ' M base\n');
+  assert.equal(await git(other, ['symbolic-ref', '--short', 'HEAD']), 'release\n');
+  assert.equal(await git(root, ['reflog', 'show', 'HEAD']), before);
+  assert.equal(await git(root, ['symbolic-ref', '--short', 'HEAD']), 'main\n');
+});
+
+for (const choice of ['Open Workspace', 'Abort', undefined, 'stale']) {
+  test('linked worktree conflict: ' + (choice || 'dismiss'), async (t) => {
+    const { runCherryPick } = require('../out/extension/commands/cherry-pick');
+    const { root, write, commit, first, middle } = await fixture(t);
+    await write('one', 'conflict\n');
+    const start = await commit('target conflict');
+    const other = path.join(root, 'linked target');
+    await git(root, ['worktree', 'add', '-b', 'release', other]);
+    const dir = await fs.realpath(other);
+    const before = await git(root, ['reflog', 'show', 'HEAD']);
+    const locks = new Set();
+    const opened = [];
+    let shown = false;
+    const vscode = {
+      workspace: { isTrusted: true },
+      ProgressLocation: { Notification: 1 },
+      Uri: { file: (p) => p },
+      commands: { executeCommand: (...args) => opened.push(args) },
+      window: {
+        showQuickPick: (items) => items.find((item) => item.label === 'release'),
+        showWarningMessage: () => 'Cherry-pick',
+        showInformationMessage: () => {},
+        withProgress: (_, task) => task(),
+        async showErrorMessage(message, options, ...buttons) {
+          shown = true;
+          assert.equal(options.modal, true);
+          assert.deepEqual(buttons, ['Open Workspace', 'Abort']);
+          assert.ok(message.includes(dir) && message.includes('one'));
+          assert.ok(locks.has(dir));
+          assert.equal(await cherryPickPending(dir), true);
+          assert.notEqual((await git(dir, ['rev-parse', 'HEAD'])).trim(), start);
+          if (choice === 'stale') {
+            await git(dir, ['cherry-pick', '--abort']);
+            await assert.rejects(git(dir, ['cherry-pick', first]));
+            return 'Abort';
+          }
+          return choice;
+        },
+      },
+    };
+    const result = runCherryPick(vscode, root, [first, middle], true, locks);
+    if (choice === 'stale') await assert.rejects(result, /cherry-pick changed/);
+    else await result;
+    assert.ok(shown);
+    assert.equal(locks.size, 0);
+    assert.deepEqual(
+      opened,
+      choice === 'Open Workspace' ? [['vscode.openFolder', dir, { forceNewWindow: true }]] : [],
+    );
+    assert.equal(await git(root, ['reflog', 'show', 'HEAD']), before);
+    assert.equal(await cherryPickPending(root), false);
+    assert.equal(await cherryPickPending(dir), choice !== 'Abort');
+    if (choice === 'Abort') {
+      assert.equal((await git(dir, ['rev-parse', 'HEAD'])).trim(), start);
+      assert.equal(await git(dir, ['status', '--porcelain']), '');
+    } else assert.equal((await git(dir, ['diff', '--name-only', '--diff-filter=U'])).trim(), 'one');
+  });
+}

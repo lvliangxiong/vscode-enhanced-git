@@ -42,6 +42,21 @@ test('menu and toolbar share the current selection, disable merge commits, and e
     click();
     assert.equal(messages.length, 0);
     set({ cherryPickBusy: false });
+    const pickTo = () => {
+      ctx.actions.branches.openCommitMenu(store.getState().commits[0], 0, 0);
+      return [...document.querySelectorAll<HTMLButtonElement>('#branch-menu button')].find(
+        (item) => item.textContent === 'Cherry-pick to…',
+      )!;
+    };
+    const targetAction = pickTo();
+    flushSync(() => targetAction.click());
+    assert.deepEqual(messages.pop(), {
+      type: 'commitAction',
+      action: 'cherry-pick-to',
+      hashes: ['new', 'old'],
+    });
+    assert.equal(button.disabled, true);
+    set({ cherryPickBusy: false });
     click();
     assert.deepEqual(messages.pop(), {
       type: 'commitAction',
@@ -59,6 +74,9 @@ test('menu and toolbar share the current selection, disable merge commits, and e
     assert.equal(button.disabled, true);
     click();
     assert.equal(messages.length, 0);
+    assert.ok(pickTo().disabled);
+    set({ cherryPickInProgress: true });
+    assert.ok(pickTo().disabled);
     set({ selected: new Set(), cherryPickInProgress: true });
     assert.equal(button.disabled, false, 'recovery does not require a visible selected commit');
     click();

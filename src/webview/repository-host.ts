@@ -35,7 +35,6 @@ export function mountRepositoryHost({
     documents: new Map(),
     statuses: new Map(),
     closeVersion: 0,
-    emptyMessage: 'Loading repositories…',
   }));
   const element = document.getElementById('host-app');
   const sheet = document.querySelector<HTMLStyleElement>('#layout-style')?.sheet;
@@ -56,6 +55,7 @@ export function mountRepositoryHost({
   function select(key: string) {
     const state = store.getState();
     if (!state.repositories.some((repo) => repo.root === key)) return;
+    if (state.active !== key) api.postMessage({ type: 'activeRepository', root: key });
     set({ active: key, closeVersion: state.closeVersion + 1 });
     syncVisibility();
     if (!frames.has(key) && !requested.has(key)) {
@@ -102,13 +102,19 @@ export function mountRepositoryHost({
           loaded.delete(key);
           requested.delete(key);
         }
-      const active = state.active && keep.has(state.active) ? state.active : repositories[0]?.root;
+      if (pendingLocate && !keep.has(pendingLocate.root)) pendingLocate = undefined;
+      const previousIndex = state.repositories.findIndex((repo) => repo.root === state.active);
+      const active = keep.has(data.activeRoot)
+        ? data.activeRoot
+        : state.active && keep.has(state.active)
+          ? state.active
+          : repositories[Math.max(0, Math.min(previousIndex, repositories.length - 1))]?.root;
       set({
         repositories,
         active,
         documents: new Map([...state.documents].filter(([key]) => keep.has(key))),
         statuses: new Map([...state.statuses].filter(([key]) => keep.has(key))),
-        emptyMessage: 'Open a folder containing a Git repository first.',
+        emptyMessage: 'No Git repositories found in this workspace.',
       });
       if (pendingLocate && keep.has(pendingLocate.root)) select(pendingLocate.root);
       else if (active) select(active);
@@ -132,7 +138,9 @@ export function mountRepositoryHost({
       frames.set(data.root, frame);
       syncVisibility();
     } else if (typeof data?.pane === 'string') {
-      frames.get(data.pane)?.receive(data);
+      const frame = frames.get(data.pane);
+      if (!frame) return;
+      frame.receive(data);
       if (data.type === 'data') {
         loaded.add(data.pane);
         revealPending();
@@ -155,7 +163,18 @@ export function mountRepositoryHost({
     if (active) frames.get(active)?.receive({ type: 'vsCodeEnhancedGitRefresh' });
   };
   flushSync(() =>
-    root.render(createElement(RepositoryHost, { store, document, window, sheet, select, refresh })),
+    root.render(
+      createElement(RepositoryHost, {
+        store,
+        document,
+        window,
+        sheet,
+        select,
+        refresh,
+        chooseRepository: () => api.postMessage({ type: 'chooseRepository' }),
+        closeRepository: (root: string) => api.postMessage({ type: 'closeRepository', root }),
+      }),
+    ),
   );
   document.addEventListener('visibilitychange', syncVisibility);
   window.addEventListener('message', message);

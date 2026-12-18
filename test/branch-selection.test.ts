@@ -282,6 +282,69 @@ test('marked branches stay in their original groups with selection, focus and se
   assert.equal(all.textContent, 'HEAD (Current Branch)');
 });
 
+test('branch search keeps manual folds across selections and restores the unfiltered tree', (t) => {
+  const branches: Branch[] = ['agent/team-a/topic', 'agent/team-b/topic', 'agent/fix'].map(
+    (path) => ({
+      name: 'origin/' + path,
+      ref: 'refs/remotes/origin/' + path,
+      group: 'Remote',
+    }),
+  );
+  const f = createBranchControllerFixture({
+    branches,
+    treeOpen: new Map([
+      ['Remote/origin/agent', false],
+      ['Remote/origin/agent/team-a', true],
+    ]),
+  });
+  t.after(() => f.dispose());
+  const group = (key: string) =>
+    f.document.querySelector<HTMLDetailsElement>(`#branches details[data-key="${key}"]`)!;
+  const search = (value: string) => {
+    const input = f.document.getElementById('branchesSearch') as HTMLInputElement;
+    input.value = value;
+    flushSync(() => input.dispatchEvent(new f.window.Event('input', { bubbles: true })));
+  };
+  const path = 'Remote/origin/agent';
+  const folded = [path + '/team-a', path + '/team-b'];
+  const expansion = f.document.getElementById('branch-expansion') as HTMLButtonElement;
+  assert.equal(group(path).open, false);
+  search('agent/');
+  assert.ok(group(path).open && folded.every((key) => group(key).open));
+  for (const key of folded) {
+    flushSync(() => group(key).querySelector('summary')!.click());
+    assert.equal(group(key).open, false);
+  }
+  const fix = f.document.querySelector<HTMLButtonElement>(
+    '[data-ref="refs/remotes/origin/agent/fix"]',
+  )!;
+  fix.click();
+  assert.equal(fix.getAttribute('aria-pressed'), 'true');
+  assert.ok(
+    folded.every((key) => !group(key).open),
+    'selection must not expand folded siblings',
+  );
+  fix.dispatchEvent(new f.window.MouseEvent('dblclick', { bubbles: true }));
+  f.set({ branches: [branches[2]] });
+  f.set({ branches: [...branches] });
+  assert.ok(
+    folded.every((key) => !group(key).open),
+    'history refresh keeps manual folds',
+  );
+  flushSync(() => expansion.click());
+  assert.equal(group('Remote').open, false);
+  assert.equal(expansion.title, 'Expand All');
+  flushSync(() => expansion.click());
+  assert.ok(group(path).open && folded.every((key) => group(key).open));
+  flushSync(() => expansion.click());
+  search('agent/team-a');
+  assert.ok(group('Remote').open && group(folded[0]).open);
+  search('');
+  assert.equal(group(path).open, false);
+  assert.equal(group(folded[0]).open, true);
+  assert.equal(group(folded[1]).open, false);
+});
+
 test('React branch rows preserve native activation, menu, keyboard, badges and folder expansion', (t) => {
   const dom = createReactDom();
   const { document, window } = dom;
@@ -293,6 +356,7 @@ test('React branch rows preserve native activation, menu, keyboard, badges and f
   });
   const calls: { action: string; values: unknown[] }[] = [];
   const openGroups = new Map<string, boolean>();
+  const searchOpenGroups = new Map<string, boolean>();
   const model: Parameters<typeof view.render>[0] = {
     branches: [
       {
@@ -313,7 +377,7 @@ test('React branch rows preserve native activation, menu, keyboard, badges and f
     onActivate: (...values) => calls.push({ action: 'activate', values }),
     onContextMenu: (...values) => calls.push({ action: 'menu', values }),
     onKeyDown: (...values) => calls.push({ action: 'key', values }),
-    onToggle: (key, open) => openGroups.set(key, open),
+    onToggle: (key, open) => (model.query ? searchOpenGroups : openGroups).set(key, open),
   };
   view.render(model);
   const row = container.querySelector<HTMLButtonElement>('[data-ref="refs/heads/feature/topic"]')!;
@@ -384,6 +448,7 @@ test('React branch rows preserve native activation, menu, keyboard, badges and f
   });
 
   model.query = 'feature';
+  model.openGroups = searchOpenGroups;
   view.render(model);
   assert.equal(folder.open, true);
   folder.open = false;
@@ -393,7 +458,9 @@ test('React branch rows preserve native activation, menu, keyboard, badges and f
     true,
     'search expansion must not overwrite saved expansion',
   );
+  assert.equal(searchOpenGroups.get('Local/feature'), false);
   model.query = '';
+  model.openGroups = openGroups;
   model.selectedRefs = new Set(['refs/heads/feature/topic']);
   view.render(model);
   assert.equal(folder.open, true, 'leaving search restores the saved folder expansion');

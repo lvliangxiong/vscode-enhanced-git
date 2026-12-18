@@ -13,6 +13,8 @@ test('shared commit titles reveal clipped text and dismiss on scroll; unclipped 
     const text = 'A long commit title that must be shown in full';
     view.render({ text });
     const subject = dom.document.querySelector<HTMLElement>('.subject-text');
+    subject.getBoundingClientRect = () =>
+      new dom.window.DOMRect(dom.window.innerWidth - 180, 60, 50, 18);
     Object.defineProperties(subject, {
       scrollWidth: { configurable: true, value: 400 },
       clientWidth: { configurable: true, value: 50 },
@@ -24,7 +26,9 @@ test('shared commit titles reveal clipped text and dismiss on scroll; unclipped 
       dom.document.querySelector('.commit-hover.message-hover .hover-message'),
       'original popup surface and message structure are shared',
     );
-    assert.equal((dom.document.querySelector('[role="tooltip"]') as HTMLElement).style.left, '8px');
+    const tooltip = dom.document.querySelector<HTMLElement>('[role="tooltip"]');
+    assert.equal(tooltip.style.left, `${dom.window.innerWidth - 180}px`);
+    assert.equal(tooltip.style.maxWidth, '172px');
     flushSync(() => dom.window.dispatchEvent(new dom.window.Event('scroll')));
     assert.equal(dom.document.querySelector('[role="tooltip"]'), null);
     Object.defineProperty(subject, 'clientWidth', { configurable: true, value: 400 });

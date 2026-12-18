@@ -1,3 +1,4 @@
+import { bindDiffFile } from './native-file-diff';
 import type * as VSCode from 'vscode';
 import type { FileChange, Revision } from '../../shared/model';
 import { mergeDiffStyle, type MergeDiffData } from '../../shared/merge-diff';
@@ -61,6 +62,7 @@ async function renderMergeDiff(
       }).toString(),
     });
     snapshots.set(uri.toString(), text);
+    bindDiffFile(vscode, context, uri, root, change.after?.path || change.path);
     return uri;
   };
   const label = (revision: Revision | null) => revision?.hash?.slice(0, 8) || 'Absent';

@@ -79,7 +79,7 @@ Stash file lists compare the base commit with the working-tree snapshot and incl
 
 ## File comparisons
 
-The third pane and File Diffs share `FileList` and `file-tree.ts`. Their models retain folder expansion, file selection, and comparison endpoints. File Diffs captures the repository and commit selection at invocation and retains that scope on refresh.
+The third pane and File Diffs share `FileList` and `file-tree.ts`. Their models retain folder expansion, file selection, and comparison endpoints. File Diffs stores ordered comparison endpoints or selected commits and the active group number in workspaceState. The extension host rebuilds refresh callbacks and reads file lists from Git on first display of each group. The sidebar receives the active file list and group labels, and keeps folder expansion, selection and scroll position per group.
 
 `selection-reader.ts` batches commit metadata, file changes, and statistics. Ordinary merge commits retain files changed relative to every parent. Multiple selected commits are combined in log order, accounting for renames and additions/deletions that cancel out. Line statistics can arrive after the file list.
 

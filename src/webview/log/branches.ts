@@ -282,8 +282,14 @@ export function createBranchesController(ctx: LogContext): BranchesController {
     item('Create Patch…', () => send('commitAction', { action: 'patch', hashes }), false, 'patch');
     item(
       state().cherryPickInProgress ? 'Continue / Skip / Abort Cherry-pick…' : 'Cherry-pick',
-      startCherryPick,
+      () => startCherryPick(),
       !canCherryPick(),
+      'cherry',
+    );
+    item(
+      'Cherry-pick to…',
+      () => startCherryPick(true),
+      state().cherryPickInProgress || !canCherryPick(),
       'cherry',
     );
     if (hashes.length === 2) {
@@ -375,11 +381,11 @@ export function createBranchesController(ctx: LogContext): BranchesController {
     const chosen = state().commits.filter((commit) => state().selected.has(commit.hash));
     return chosen.length > 0 && chosen.every((commit) => (commit.parents || []).length < 2);
   }
-  function startCherryPick() {
-    if (!canCherryPick()) return;
+  function startCherryPick(toBranch = false) {
+    if (!canCherryPick() || (toBranch && state().cherryPickInProgress)) return;
     store.setState({ cherryPickBusy: true });
     send('commitAction', {
-      action: 'cherry-pick',
+      action: toBranch ? 'cherry-pick-to' : 'cherry-pick',
       hashes: state()
         .commits.filter((commit) => state().selected.has(commit.hash))
         .map((commit) => commit.hash),
@@ -432,7 +438,7 @@ export function createBranchesController(ctx: LogContext): BranchesController {
     commitNeighbors,
     navigateCommit,
     canCherryPick,
-    startCherryPick,
+    startCherryPick: () => startCherryPick(),
     openCommitRefDialog,
     requestDetails,
   };

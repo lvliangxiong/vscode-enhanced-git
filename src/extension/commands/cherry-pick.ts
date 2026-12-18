@@ -1,5 +1,8 @@
 import {
+  WorktreePickStopped,
   cherryPickPending,
+  cherryPickTargets,
+  executeCherryPickTo,
   executeCherryPick,
   prepareCherryPick,
   recoverCherryPick,
@@ -10,10 +13,16 @@ export async function runCherryPick(
   vscode: typeof import('vscode'),
   root: string,
   hashes: string[],
+  toBranch = false,
+  locks = new Set<string>(),
+  invalidate?: (dir: string) => void,
 ): Promise<boolean> {
   if (vscode.workspace.isTrusted === false)
     throw Error('Trust this workspace before cherry-picking');
   const pending = await cherryPickPending(root);
+  if (pending && toBranch)
+    throw Error('Finish the current cherry-pick before picking to another branch.');
+  let linked: string | undefined;
   let operation: () => Promise<void>;
   if (pending) {
     const choice = await vscode.window.showQuickPick(
@@ -47,20 +56,57 @@ export async function runCherryPick(
     }
     operation = () => recoverCherryPick(root, choice.action);
   } else {
-    const plan = await prepareCherryPick(root, hashes);
+    let target;
+    if (toBranch) {
+      const targets = await cherryPickTargets(root);
+      if (!targets.length) throw Error('No other local branch is available for cherry-picking.');
+      const choice = await vscode.window.showQuickPick(
+        targets.map((target) => ({
+          label: target.branch.slice('refs/heads/'.length),
+          description: target.head.slice(0, 8),
+          detail: target.worktree ? 'Checked out in ' + target.worktree : undefined,
+          target,
+        })),
+        {
+          title: 'Cherry-pick to…',
+          placeHolder: 'Select another local branch',
+          matchOnDescription: true,
+        },
+      );
+      if (!choice) return false;
+      target = choice.target;
+    }
+    const plan = await prepareCherryPick(root, hashes, target);
+    const name = plan.branch.slice('refs/heads/'.length);
     const accepted = await vscode.window.showWarningMessage(
-      `Cherry-pick ${plan.hashes.length} commit(s) onto ${plan.branch.replace(/^refs\/heads\//, '')}?`,
+      `Cherry-pick ${plan.hashes.length} commit(s) onto ${name}?`,
       {
         modal: true,
         detail:
+          (plan.worktree
+            ? 'Your checkout stays unchanged. Resolve any conflicts in the target worktree:\n' +
+              plan.worktree +
+              '\n\n'
+            : toBranch
+              ? 'Your checkout stays unchanged. The target advances only if all commits apply.\n\n'
+              : '') +
           'Execution order (bottom to top in the log):\n' +
           plan.hashes.map((hash, i) => `${hash.slice(0, 8)} ${plan.subjects[i]}`).join('\n'),
       },
       'Cherry-pick',
     );
     if (accepted !== 'Cherry-pick') return false;
-    operation = () => executeCherryPick(root, plan);
+    linked = plan.worktree;
+    if (linked && locks.has(linked)) throw Error('A Git operation is already running in ' + linked);
+    operation = async () => {
+      if (!toBranch) return executeCherryPick(root, plan);
+      await executeCherryPickTo(root, plan);
+      void vscode.window.showInformationMessage(
+        `Cherry-picked ${plan.hashes.length} commit(s) onto ${name}.`,
+      );
+    };
   }
+  if (linked) locks.add(linked);
   try {
     await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: 'Enhanced Git: Cherry-pick' },
@@ -68,7 +114,24 @@ export async function runCherryPick(
     );
     return true;
   } catch (error) {
-    if (await cherryPickPending(root)) {
+    if (error instanceof WorktreePickStopped) {
+      const choice = await vscode.window.showErrorMessage(
+        error.message,
+        { modal: true },
+        'Open Workspace',
+        'Abort',
+      );
+      if (choice === 'Open Workspace')
+        await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(error.worktree), {
+          forceNewWindow: true,
+        });
+      if (choice === 'Abort') {
+        await error.abort();
+        void vscode.window.showInformationMessage('Cherry-pick aborted in ' + error.worktree);
+      }
+      return true;
+    }
+    if (!toBranch && (await cherryPickPending(root))) {
       void vscode.window
         .showWarningMessage(
           'Cherry-pick stopped. Resolve and stage conflicts in Source Control, then click Cherry-pick again for Continue / Skip / Abort. An empty pick can be skipped.',
@@ -83,5 +146,10 @@ export async function runCherryPick(
       );
     }
     throw error;
+  } finally {
+    if (linked) {
+      locks.delete(linked);
+      invalidate?.(linked);
+    }
   }
 }

@@ -12,10 +12,17 @@ const resource = (file: string) => fs.readFileSync(path.join(project, 'out/webvi
 function documentHtml(
   embedded = false,
   comparison?: { start: { name: string }; end: { name: string } },
+  preferences: Record<string, unknown> = {},
 ): string {
   const html = logDocument(
     { Uri: { joinPath: (...parts: string[]) => parts.join('/') } },
-    { extensionUri: project, workspaceState: { get: (_key, fallback) => fallback } },
+    {
+      extensionUri: project,
+      workspaceState: {
+        get: (key, fallback) =>
+          key.startsWith('vscode-enhanced-git.preferences:') ? preferences : fallback,
+      },
+    },
     { webview: { asWebviewUri: (value) => value, cspSource: 'https://vscode-enhanced-git.test' } },
     { nonce: 'react-smoke', embedded, comparison },
     '/fixture',
@@ -425,7 +432,7 @@ test('packaged React log boots in isolated shadow panes and disposes without cro
         type: 'repositoryDocument',
         root: `/fixture-${index}`,
         name: `Pane ${index}`,
-        html: documentHtml(true),
+        html: documentHtml(true, undefined, { viewSettings: { signature: index === 1 } }),
       });
       await app.tick();
       assert.deepEqual(errors.map(String), []);
@@ -433,6 +440,7 @@ test('packaged React log boots in isolated shadow panes and disposes without cro
         (message) => message.type === 'init' && message.pane === `/fixture-${index}`,
       );
       assert.ok(init);
+      assert.equal(init.filters.showSignature, index === 1);
       receive({ type: 'repos', roots: [`/fixture-${index}`], pane: `/fixture-${index}` });
       receive({ ...history(init.requestId, `/fixture-${index}`), pane: `/fixture-${index}` });
     }
@@ -723,6 +731,66 @@ test('packaged commit rows update tag visibility, overlapping highlights, keyboa
     assert.equal(row.querySelector('canvas'), canvas);
     await app.tick();
     assert.deepEqual(errors.map(String), []);
+  } finally {
+    await app.dispose();
+  }
+});
+
+test('a fresh log restores display preferences without applying or saving filters', async () => {
+  const prefs = {
+    search: 'fix',
+    branchSearch: 'topic',
+    ref: ['refs/heads/topic'],
+    filterState: { authors: ['me'], paths: ['src'], sinceHours: 24, regex: true, matchCase: true },
+    graphSettings: { sort: 'topological', hideMerges: true, firstParent: true },
+    viewSettings: { longEdges: true, author: false, hash: true, signature: true },
+    columnOrder: ['hash', 'subject', 'date'],
+    columnWidths: { hash: 156 },
+    directoryView: false,
+    showParentChanges: true,
+    showDetails: false,
+  };
+  const app = runtime(documentHtml(false, undefined, prefs));
+  try {
+    await app.tick();
+    const { document } = app.dom.window;
+    const init = app.messages.find((m) => m.type === 'init');
+    assert.equal(init.ref, '');
+    assert.equal(init.filters.text, '');
+    assert.equal(init.filters.authorQueries.length, 0);
+    assert.equal(init.filters.paths.length, 0);
+    assert.equal(init.filters.sinceHours, 0);
+    assert.equal(init.filters.sort, 'topological');
+    assert.equal(init.filters.showSignature, true);
+    for (const key of ['firstParent', 'hideMerges', 'regex', 'matchCase'])
+      assert.equal(init.filters[key], false, key);
+    for (const id of ['#branchesSearch', '#search']) {
+      const input = document.querySelector<HTMLInputElement>(id);
+      assert.equal(input.value, '');
+      input.value = 'temporary query';
+      input.dispatchEvent(new app.dom.window.Event('input', { bubbles: true }));
+    }
+    await app.tick();
+    assert.ok(
+      !app.messages.some(
+        (m) =>
+          m.type === 'logPreferences' && ('search' in m.changes || 'branchSearch' in m.changes),
+      ),
+    );
+    document.getElementById('view-options').click();
+    await app.tick();
+    const edges = [
+      ...document.querySelectorAll<HTMLElement>('#view-menu [role="menuitemcheckbox"]'),
+    ].find((node) => node.textContent.trim().endsWith('Long Edges'));
+    assert.equal(edges.getAttribute('aria-checked'), 'true');
+    edges.click();
+    await app.tick();
+    assert.ok(
+      app.messages.some(
+        (m) => m.type === 'logPreferences' && m.changes.viewSettings?.longEdges === false,
+      ),
+    );
+    assert.deepEqual(app.errors.map(String), []);
   } finally {
     await app.dispose();
   }
